@@ -263,8 +263,9 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 							"basic": schema.SingleNestedAttribute{
 								MarkdownDescription: "Username and password of a ServiceNow API user. Used only when `auth_method` is `BASIC`. " +
 									"Also required when `auth_method` or `instance_url` changes." + notificationPolicyCredentialNote,
-								Optional:  true,
-								Sensitive: true,
+								Optional: true,
+								// Only the inner attributes are sensitive. A sensitive object here makes
+								// Terraform 1.9 plan a spurious in-place update after every apply.
 								Attributes: map[string]schema.Attribute{
 									"username": schema.StringAttribute{
 										MarkdownDescription: "ServiceNow API username.",
@@ -281,8 +282,9 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 							"oauth_client_credentials": schema.SingleNestedAttribute{
 								MarkdownDescription: "OAuth client credentials of a ServiceNow application that allows the client credentials grant. Used only when `auth_method` is `OAUTH_CLIENT_CREDENTIALS`. " +
 									"Also required when `auth_method` or `instance_url` changes." + notificationPolicyCredentialNote,
-								Optional:  true,
-								Sensitive: true,
+								Optional: true,
+								// Only the inner attributes are sensitive. A sensitive object here makes
+								// Terraform 1.9 plan a spurious in-place update after every apply.
 								Attributes: map[string]schema.Attribute{
 									"client_id": schema.StringAttribute{
 										MarkdownDescription: "ServiceNow OAuth client ID.",

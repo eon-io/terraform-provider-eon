@@ -30,7 +30,7 @@ const (
 // ServiceNow authentication methods.
 const (
 	NotificationPolicyServiceNowAuthMethodBasic                  = "BASIC"
-	NotificationPolicyServiceNowAuthMethodOAuthClientCredentials = "OAUTH_CLIENT_CREDENTIALS"
+	NotificationPolicyServiceNowAuthMethodOAuthClientCredentials = "OAUTH_CLIENT_CREDENTIALS" // #nosec G101 -- auth method name, not a credential
 )
 
 // NotificationPolicy is a notification policy as the API returns it. Credentials
