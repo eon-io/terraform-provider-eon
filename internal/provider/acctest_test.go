@@ -88,6 +88,7 @@ type fakeEonServer struct {
 	sourceMetricsConfigs map[string]*externalEonSdkAPI.SourceAccountMetricsConfig
 	actionApprovalRules  map[string]*externalEonSdkAPI.ActionApprovalRule
 	findingExclusions    map[string]*externalEonSdkAPI.FindingExclusion
+	notificationPolicies fakeNotificationPolicies
 	restoreJobs          map[string]*externalEonSdkAPI.RestoreJob
 	s3Buckets            map[string][]externalEonSdkAPI.S3Bucket
 	awsInstanceTypes     map[string]*externalEonSdkAPI.ListInstanceTypesResponse
@@ -331,6 +332,10 @@ func (f *fakeEonServer) handle(w http.ResponseWriter, r *http.Request) {
 		default:
 			http.NotFound(w, r)
 		}
+		return
+	}
+
+	if f.handleNotificationPolicies(w, r, path) {
 		return
 	}
 
