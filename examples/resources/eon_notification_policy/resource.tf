@@ -1,23 +1,7 @@
-variable "slack_bot_token" {
-  type      = string
-  sensitive = true
-}
-
-variable "webhook_auth_header" {
-  type      = string
-  sensitive = true
-}
-
-# Send failed backup and restore jobs to a Slack channel
-resource "eon_notification_policy" "soc_slack" {
-  name = "SOC Slack alerts"
-
-  event {
-    type = "BACKUP_JOB_FAILED"
-  }
-  event {
-    type = "RESTORE_JOB_FAILED"
-  }
+# Post failed backup and restore jobs to a Slack channel
+resource "eon_notification_policy" "slack_failures" {
+  name        = "Job failures to Slack"
+  event_types = ["BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"]
 
   destination = {
     type = "SLACK"
@@ -28,39 +12,24 @@ resource "eon_notification_policy" "soc_slack" {
   }
 }
 
-# Email the backup team when a backup policy changes
-resource "eon_notification_policy" "policy_changes" {
-  name = "Backup policy changes"
-
-  event {
-    type = "BACKUP_POLICY_CREATED"
-  }
-  event {
-    type = "BACKUP_POLICY_UPDATED"
-  }
-  event {
-    type = "BACKUP_POLICY_DELETED"
-  }
+# Email the security team when ransomware is detected
+resource "eon_notification_policy" "ransomware_email" {
+  name        = "Ransomware alerts"
+  enabled     = true
+  event_types = ["RANSOMWARE_DETECTED_IN_RESOURCE", "RANSOMWARE_DETECTED_IN_SNAPSHOT"]
 
   destination = {
     type = "EMAIL"
     email = {
-      emails = ["backup-team@example.com"]
+      emails = ["security@example.com", "oncall@example.com"]
     }
   }
 }
 
-# Send ransomware detections to a webhook with an authorization header.
-# Header values are write-only: Eon never returns them.
-resource "eon_notification_policy" "ransomware_webhook" {
-  name    = "Ransomware webhook"
-  enabled = true
-  event {
-    type = "RANSOMWARE_DETECTED_IN_RESOURCE"
-  }
-  event {
-    type = "RANSOMWARE_DETECTED_IN_SNAPSHOT"
-  }
+# Send backup policy changes to a webhook with an authorization header
+resource "eon_notification_policy" "policy_changes_webhook" {
+  name        = "Backup policy changes"
+  event_types = ["BACKUP_POLICY_CREATED", "BACKUP_POLICY_UPDATED", "BACKUP_POLICY_DELETED"]
 
   destination = {
     type = "WEBHOOK"
@@ -69,7 +38,7 @@ resource "eon_notification_policy" "ransomware_webhook" {
       headers = [
         {
           name  = "Authorization"
-          value = var.webhook_auth_header
+          value = "Bearer ${var.webhook_token}"
         },
       ]
     }

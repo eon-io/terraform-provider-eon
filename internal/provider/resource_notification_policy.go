@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
 	"github.com/eon-io/terraform-provider-eon/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -35,100 +36,9 @@ type NotificationPolicyResourceModel struct {
 	Id          types.String                        `tfsdk:"id"`
 	Name        types.String                        `tfsdk:"name"`
 	Enabled     types.Bool                          `tfsdk:"enabled"`
-	Events      []NotificationPolicyEventModel      `tfsdk:"event"`
+	EventTypes  types.Set                           `tfsdk:"event_types"`
 	Destination *NotificationPolicyDestinationModel `tfsdk:"destination"`
 }
-
-type NotificationPolicyEventModel struct {
-	Type types.String `tfsdk:"type"`
-}
-
-type NotificationPolicyDestinationModel struct {
-	Type       types.String                       `tfsdk:"type"`
-	Slack      *NotificationPolicySlackModel      `tfsdk:"slack"`
-	Email      *NotificationPolicyEmailModel      `tfsdk:"email"`
-	Sns        *NotificationPolicySnsModel        `tfsdk:"sns"`
-	Splunk     *NotificationPolicySplunkModel     `tfsdk:"splunk"`
-	Webhook    *NotificationPolicyWebhookModel    `tfsdk:"webhook"`
-	ServiceNow *NotificationPolicyServiceNowModel `tfsdk:"service_now"`
-	Datadog    *NotificationPolicyDatadogModel    `tfsdk:"datadog"`
-}
-
-type NotificationPolicySlackModel struct {
-	Channel types.String `tfsdk:"channel"`
-	Token   types.String `tfsdk:"token"`
-}
-
-type NotificationPolicyEmailModel struct {
-	Emails types.Set `tfsdk:"emails"`
-}
-
-type NotificationPolicySnsModel struct {
-	TopicArn types.String `tfsdk:"topic_arn"`
-}
-
-type NotificationPolicySplunkModel struct {
-	Url   types.String `tfsdk:"url"`
-	Token types.String `tfsdk:"token"`
-}
-
-type NotificationPolicyWebhookModel struct {
-	Url     types.String                           `tfsdk:"url"`
-	Headers []NotificationPolicyWebhookHeaderModel `tfsdk:"headers"`
-}
-
-type NotificationPolicyWebhookHeaderModel struct {
-	Name  types.String `tfsdk:"name"`
-	Value types.String `tfsdk:"value"`
-}
-
-type NotificationPolicyServiceNowModel struct {
-	InstanceUrl            types.String                            `tfsdk:"instance_url"`
-	AuthMethod             types.String                            `tfsdk:"auth_method"`
-	Basic                  *NotificationPolicyServiceNowBasicModel `tfsdk:"basic"`
-	OAuthClientCredentials *NotificationPolicyServiceNowOAuthModel `tfsdk:"oauth_client_credentials"`
-}
-
-type NotificationPolicyServiceNowBasicModel struct {
-	Username types.String `tfsdk:"username"`
-	Password types.String `tfsdk:"password"`
-}
-
-type NotificationPolicyServiceNowOAuthModel struct {
-	ClientId     types.String `tfsdk:"client_id"`
-	ClientSecret types.String `tfsdk:"client_secret"`
-}
-
-type NotificationPolicyDatadogModel struct {
-	Site   types.String `tfsdk:"site"`
-	ApiKey types.String `tfsdk:"api_key"`
-}
-
-// notificationPolicyDestinationAttributes maps each destination type to the name of
-// the nested attribute that configures it.
-var notificationPolicyDestinationAttributes = map[string]string{
-	client.NotificationPolicyDestinationTypeSlack:      "slack",
-	client.NotificationPolicyDestinationTypeEmail:      "email",
-	client.NotificationPolicyDestinationTypeSns:        "sns",
-	client.NotificationPolicyDestinationTypeSplunk:     "splunk",
-	client.NotificationPolicyDestinationTypeWebhook:    "webhook",
-	client.NotificationPolicyDestinationTypeServiceNow: "service_now",
-	client.NotificationPolicyDestinationTypeDatadog:    "datadog",
-}
-
-// notificationPolicyDestinationTypes lists the destination types in documentation order.
-var notificationPolicyDestinationTypes = []string{
-	client.NotificationPolicyDestinationTypeSlack,
-	client.NotificationPolicyDestinationTypeEmail,
-	client.NotificationPolicyDestinationTypeSns,
-	client.NotificationPolicyDestinationTypeSplunk,
-	client.NotificationPolicyDestinationTypeWebhook,
-	client.NotificationPolicyDestinationTypeServiceNow,
-	client.NotificationPolicyDestinationTypeDatadog,
-}
-
-const notificationPolicyCredentialNote = " The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. " +
-	"Required when the policy is created. If you omit it later, for example after an import, the stored value is kept."
 
 func (r *NotificationPolicyResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_notification_policy"
@@ -136,9 +46,8 @@ func (r *NotificationPolicyResource) Metadata(ctx context.Context, req resource.
 
 func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages a notification policy: sends a notification to one destination, such as Slack, email or a webhook, when selected events happen in the Eon project.\n\n" +
-			"Destination credentials (tokens, API keys, passwords and webhook header values) are write-only in the Eon API. " +
-			"They're marked sensitive and stored in the Terraform state from your configuration, and changes made to them outside Terraform aren't detected.\n\n" +
+		MarkdownDescription: "Manages a notification policy: sends a notification to a destination, such as Slack, email or a webhook, when any of the selected events occurs in the Eon project. " +
+			"The API never returns credentials (tokens, API keys, passwords and header values), so Terraform keeps the values from your configuration and can't detect when they change outside Terraform.\n\n" +
 			"~> **Event filters aren't supported yet.** Every apply replaces the whole policy, so it removes event filters that were set on the policy in the Eon console.\n\n" +
 			"Updating or deleting a policy can be protected by an action approval policy. " +
 			"In that case the apply fails with the ID of the action approval request that Eon created. Get the request approved, then run the apply again.",
@@ -153,47 +62,53 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 				Required:            true,
 			},
 			"enabled": schema.BoolAttribute{
-				MarkdownDescription: "Whether the notification policy sends notifications. Defaults to `true`.",
+				MarkdownDescription: "Whether the notification policy is enabled. Defaults to `true`.",
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(true),
 			},
+			"event_types": schema.SetAttribute{
+				MarkdownDescription: "Events that trigger a notification, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. " +
+					"Supported values: " + notificationEventTypesMarkdown() + ".",
+				ElementType: types.StringType,
+				Required:    true,
+			},
 			"destination": schema.SingleNestedAttribute{
-				MarkdownDescription: "Where notifications are sent. Set `type`, and set only the nested attribute that matches it.",
+				MarkdownDescription: "Where notifications are sent. Set `type` and the attribute with the matching name, for example `slack` when `type` is `SLACK`.",
 				Required:            true,
 				Attributes: map[string]schema.Attribute{
 					"type": schema.StringAttribute{
-						MarkdownDescription: "Destination type. Supported values: " + backtickJoin(notificationPolicyDestinationTypes) + ".",
+						MarkdownDescription: "Kind of destination. Supported values: `" + strings.Join(notificationPolicyDestinationTypes(), "`, `") + "`.",
 						Required:            true,
 					},
 					"slack": schema.SingleNestedAttribute{
-						MarkdownDescription: "Slack destination. Required when `type` is `SLACK`.",
+						MarkdownDescription: "Slack settings. Required when `type` is `SLACK`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"channel": schema.StringAttribute{
-								MarkdownDescription: "ID of the Slack channel to send notifications to, such as `C0123456789`.",
+								MarkdownDescription: "ID of the Slack channel to send notifications to.",
 								Required:            true,
 							},
 							"token": schema.StringAttribute{
-								MarkdownDescription: "Slack bot user OAuth token." + notificationPolicyCredentialNote,
-								Optional:            true,
+								MarkdownDescription: "Slack bot user OAuth token.",
+								Required:            true,
 								Sensitive:           true,
 							},
 						},
 					},
 					"email": schema.SingleNestedAttribute{
-						MarkdownDescription: "Email destination. Required when `type` is `EMAIL`.",
+						MarkdownDescription: "Email settings. Required when `type` is `EMAIL`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"emails": schema.SetAttribute{
-								MarkdownDescription: "Email addresses to send notifications to. Up to 15 addresses.",
-								Required:            true,
+								MarkdownDescription: "Email addresses to send notifications to.",
 								ElementType:         types.StringType,
+								Required:            true,
 							},
 						},
 					},
 					"sns": schema.SingleNestedAttribute{
-						MarkdownDescription: "Amazon SNS destination. Required when `type` is `SNS`.",
+						MarkdownDescription: "Amazon SNS settings. Required when `type` is `SNS`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"topic_arn": schema.StringAttribute{
@@ -203,32 +118,31 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 						},
 					},
 					"splunk": schema.SingleNestedAttribute{
-						MarkdownDescription: "Splunk destination. Required when `type` is `SPLUNK`.",
+						MarkdownDescription: "Splunk settings. Required when `type` is `SPLUNK`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"url": schema.StringAttribute{
-								MarkdownDescription: "URL of the Splunk HTTP Event Collector (HEC) endpoint. Changing it requires `token`.",
+								MarkdownDescription: "URL of the Splunk HTTP Event Collector (HEC) endpoint.",
 								Required:            true,
 							},
 							"token": schema.StringAttribute{
-								MarkdownDescription: "Splunk HEC token. Also required when `url` changes." + notificationPolicyCredentialNote,
-								Optional:            true,
+								MarkdownDescription: "Splunk HEC token.",
+								Required:            true,
 								Sensitive:           true,
 							},
 						},
 					},
 					"webhook": schema.SingleNestedAttribute{
-						MarkdownDescription: "Webhook destination. Required when `type` is `WEBHOOK`.",
+						MarkdownDescription: "Webhook settings. Required when `type` is `WEBHOOK`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"url": schema.StringAttribute{
-								MarkdownDescription: "URL of the webhook endpoint. Changing it requires a `value` for every header.",
+								MarkdownDescription: "URL of the webhook endpoint.",
 								Required:            true,
 							},
 							"headers": schema.ListNestedAttribute{
-								MarkdownDescription: "Custom headers to send with each request, such as `Authorization`. " +
-									"The list replaces the stored headers: a header you leave out is removed.",
-								Optional: true,
+								MarkdownDescription: "Custom headers to send with each request, such as `Authorization`. Omit to send none.",
+								Optional:            true,
 								NestedObject: schema.NestedAttributeObject{
 									Attributes: map[string]schema.Attribute{
 										"name": schema.StringAttribute{
@@ -236,10 +150,9 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 											Required:            true,
 										},
 										"value": schema.StringAttribute{
-											MarkdownDescription: "Header value. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. " +
-												"Required for a new header and when `url` changes. Otherwise, omit it to keep the stored value of the header with this name.",
-											Optional:  true,
-											Sensitive: true,
+											MarkdownDescription: "Header value.",
+											Required:            true,
+											Sensitive:           true,
 										},
 									},
 								},
@@ -247,28 +160,25 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 						},
 					},
 					"service_now": schema.SingleNestedAttribute{
-						MarkdownDescription: "ServiceNow destination. Required when `type` is `SERVICE_NOW`.",
+						MarkdownDescription: "ServiceNow settings. Required when `type` is `SERVICE_NOW`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"instance_url": schema.StringAttribute{
-								MarkdownDescription: "ServiceNow instance URL, such as `https://mycompany.service-now.com`. Changing it requires the credentials for `auth_method`.",
+								MarkdownDescription: "ServiceNow instance URL.",
 								Required:            true,
 							},
 							"auth_method": schema.StringAttribute{
-								MarkdownDescription: "How Eon authenticates to ServiceNow, and which credentials attribute is used. Supported values: `BASIC` (uses `basic`), `OAUTH_CLIENT_CREDENTIALS` (uses `oauth_client_credentials`).",
-								Required:            true,
+								MarkdownDescription: "How Eon authenticates to ServiceNow. Supported values: `BASIC`, `OAUTH_CLIENT_CREDENTIALS`. " +
+									"`BASIC` requires `basic`; `OAUTH_CLIENT_CREDENTIALS` requires `oauth_client_credentials`.",
+								Required: true,
 							},
 							"basic": schema.SingleNestedAttribute{
-								MarkdownDescription: "Username and password of a ServiceNow API user. Used only when `auth_method` is `BASIC`. " +
-									"Also required when `auth_method` or `instance_url` changes." + notificationPolicyCredentialNote,
-								Optional: true,
-								// Only the inner attributes are sensitive. A sensitive object here makes
-								// Terraform 1.9 plan a spurious in-place update after every apply.
+								MarkdownDescription: "ServiceNow API username and password. Set when `auth_method` is `BASIC`.",
+								Optional:            true,
 								Attributes: map[string]schema.Attribute{
 									"username": schema.StringAttribute{
 										MarkdownDescription: "ServiceNow API username.",
 										Required:            true,
-										Sensitive:           true,
 									},
 									"password": schema.StringAttribute{
 										MarkdownDescription: "ServiceNow API password.",
@@ -278,16 +188,12 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 								},
 							},
 							"oauth_client_credentials": schema.SingleNestedAttribute{
-								MarkdownDescription: "OAuth client credentials of a ServiceNow application that allows the client credentials grant. Used only when `auth_method` is `OAUTH_CLIENT_CREDENTIALS`. " +
-									"Also required when `auth_method` or `instance_url` changes." + notificationPolicyCredentialNote,
-								Optional: true,
-								// Only the inner attributes are sensitive. A sensitive object here makes
-								// Terraform 1.9 plan a spurious in-place update after every apply.
+								MarkdownDescription: "ServiceNow OAuth client credentials. Set when `auth_method` is `OAUTH_CLIENT_CREDENTIALS`.",
+								Optional:            true,
 								Attributes: map[string]schema.Attribute{
 									"client_id": schema.StringAttribute{
 										MarkdownDescription: "ServiceNow OAuth client ID.",
 										Required:            true,
-										Sensitive:           true,
 									},
 									"client_secret": schema.StringAttribute{
 										MarkdownDescription: "ServiceNow OAuth client secret.",
@@ -299,7 +205,7 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 						},
 					},
 					"datadog": schema.SingleNestedAttribute{
-						MarkdownDescription: "Datadog destination. Required when `type` is `DATADOG`.",
+						MarkdownDescription: "Datadog settings. Required when `type` is `DATADOG`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"site": schema.StringAttribute{
@@ -307,25 +213,10 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 								Required:            true,
 							},
 							"api_key": schema.StringAttribute{
-								MarkdownDescription: "Datadog API key." + notificationPolicyCredentialNote,
-								Optional:            true,
+								MarkdownDescription: "Datadog API key.",
+								Required:            true,
 								Sensitive:           true,
 							},
-						},
-					},
-				},
-			},
-		},
-		Blocks: map[string]schema.Block{
-			"event": schema.SetNestedBlock{
-				MarkdownDescription: "An event that triggers a notification. Set at least one `event` block, and set each event type only once. " +
-					"Per-event settings, such as filters, will be added to this block later.",
-				NestedObject: schema.NestedBlockObject{
-					Attributes: map[string]schema.Attribute{
-						"type": schema.StringAttribute{
-							MarkdownDescription: "Event type, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. " +
-								"Eon adds new event types over time, so the provider doesn't restrict the values.",
-							Required: true,
 						},
 					},
 				},
@@ -334,12 +225,12 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 	}
 }
 
-func backtickJoin(values []string) string {
-	quoted := make([]string, len(values))
-	for i, v := range values {
-		quoted[i] = "`" + v + "`"
+func notificationEventTypesMarkdown() string {
+	names := make([]string, 0, len(externalEonSdkAPI.AllowedNotificationEventTypeEnumValues))
+	for _, v := range externalEonSdkAPI.AllowedNotificationEventTypeEnumValues {
+		names = append(names, string(v))
 	}
-	return strings.Join(quoted, ", ")
+	return "`" + strings.Join(names, "`, `") + "`"
 }
 
 func (r *NotificationPolicyResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -356,128 +247,109 @@ func (r *NotificationPolicyResource) Configure(ctx context.Context, req resource
 	r.client = eonClient
 }
 
-// validateNotificationPolicyEvents checks that the config has at least one event
-// block and that each event type appears only once, as the API requires.
-func validateNotificationPolicyEvents(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	eventPath := path.Root("event")
-
-	var events types.Set
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, eventPath, &events)...)
-	if resp.Diagnostics.HasError() || events.IsUnknown() {
-		return
-	}
-	if len(events.Elements()) == 0 {
-		resp.Diagnostics.AddAttributeError(eventPath, "Missing Event", "At least one event block is required.")
+// ValidateConfig checks that the destination attribute matching `type` is the only one set, so a mismatch is
+// reported at plan time rather than as an opaque 400 from the API. Values that aren't known yet are skipped.
+func (r *NotificationPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var destination types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("destination"), &destination)...)
+	if resp.Diagnostics.HasError() || destination.IsNull() || destination.IsUnknown() {
 		return
 	}
 
-	var models []NotificationPolicyEventModel
-	resp.Diagnostics.Append(events.ElementsAs(ctx, &models, false)...)
-	if resp.Diagnostics.HasError() {
+	attrs := destination.Attributes()
+	typeValue, ok := attrs["type"].(types.String)
+	if !ok || typeValue.IsNull() || typeValue.IsUnknown() {
 		return
 	}
-	seen := make(map[string]bool, len(models))
-	for _, event := range models {
-		if event.Type.IsNull() || event.Type.IsUnknown() {
+
+	destinationType, err := externalEonSdkAPI.NewNotificationPolicyDestinationTypeFromValue(typeValue.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("destination").AtName("type"), "Invalid Attribute Value", err.Error())
+		return
+	}
+
+	wanted := notificationPolicyDestinationKey(*destinationType)
+	for _, key := range []string{"slack", "email", "sns", "splunk", "webhook", "service_now", "datadog"} {
+		value, ok := attrs[key].(types.Object)
+		if !ok || value.IsUnknown() {
 			continue
 		}
-		if seen[event.Type.ValueString()] {
-			resp.Diagnostics.AddAttributeError(eventPath, "Duplicate Event Type",
-				fmt.Sprintf("Event type %q is set in more than one event block. Set each event type only once.", event.Type.ValueString()))
+		attrPath := path.Root("destination").AtName(key)
+		switch {
+		case key == wanted && value.IsNull():
+			resp.Diagnostics.AddAttributeError(attrPath, "Missing Attribute Configuration",
+				fmt.Sprintf("`%s` must be set when `type` is `%s`.", key, *destinationType))
+		case key != wanted && !value.IsNull():
+			resp.Diagnostics.AddAttributeError(attrPath, "Invalid Attribute Combination",
+				fmt.Sprintf("`%s` can't be set when `type` is `%s`; set `%s` instead.", key, *destinationType, wanted))
 		}
-		seen[event.Type.ValueString()] = true
+	}
+
+	if serviceNow, ok := attrs["service_now"].(types.Object); ok && !serviceNow.IsNull() && !serviceNow.IsUnknown() {
+		validateServiceNowConfig(serviceNow, &resp.Diagnostics)
+	}
+
+	var eventTypes types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("event_types"), &eventTypes)...)
+	if resp.Diagnostics.HasError() || eventTypes.IsNull() || eventTypes.IsUnknown() {
+		return
+	}
+	for _, elem := range eventTypes.Elements() {
+		name, ok := elem.(types.String)
+		if !ok || name.IsNull() || name.IsUnknown() {
+			continue
+		}
+		if _, err := externalEonSdkAPI.NewNotificationEventTypeFromValue(name.ValueString()); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("event_types"), "Invalid Attribute Value", err.Error())
+		}
 	}
 }
 
-// ValidateConfig checks that the destination sets only the nested attribute that
-// matches its type, and that a ServiceNow destination sets only the credentials
-// that match its auth method. Unknown values are skipped; they're checked at apply.
-func (r *NotificationPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	validateNotificationPolicyEvents(ctx, req, resp)
-	if resp.Diagnostics.HasError() {
+func validateServiceNowConfig(serviceNow types.Object, diags *diag.Diagnostics) {
+	attrs := serviceNow.Attributes()
+	authValue, ok := attrs["auth_method"].(types.String)
+	if !ok || authValue.IsNull() || authValue.IsUnknown() {
 		return
 	}
 
-	destPath := path.Root("destination")
-
-	var destType types.String
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, destPath.AtName("type"), &destType)...)
-	if resp.Diagnostics.HasError() || destType.IsNull() || destType.IsUnknown() {
+	authMethod, err := externalEonSdkAPI.NewNotificationPolicyServiceNowAuthMethodFromValue(authValue.ValueString())
+	if err != nil {
+		diags.AddAttributeError(path.Root("destination").AtName("service_now").AtName("auth_method"), "Invalid Attribute Value", err.Error())
 		return
 	}
 
-	selected, ok := notificationPolicyDestinationAttributes[destType.ValueString()]
-	if !ok {
-		resp.Diagnostics.AddAttributeError(destPath.AtName("type"), "Invalid Destination Type",
-			fmt.Sprintf("Unsupported destination type %q. Supported values: %s.", destType.ValueString(), strings.Join(notificationPolicyDestinationTypes, ", ")))
-		return
+	wanted, other := "basic", "oauth_client_credentials"
+	if *authMethod == externalEonSdkAPI.NOTIFICATION_POLICY_SERVICE_NOW_AUTH_METHOD_OAUTH_CLIENT_CREDENTIALS {
+		wanted, other = other, wanted
 	}
 
-	for _, attrName := range notificationPolicyDestinationAttributes {
-		var obj types.Object
-		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, destPath.AtName(attrName), &obj)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		switch {
-		case attrName == selected && obj.IsNull():
-			resp.Diagnostics.AddAttributeError(destPath.AtName(attrName), "Missing Destination Configuration",
-				fmt.Sprintf("destination.%s is required when destination.type is %q.", attrName, destType.ValueString()))
-		case attrName != selected && !obj.IsNull():
-			resp.Diagnostics.AddAttributeError(destPath.AtName(attrName), "Conflicting Destination Configuration",
-				fmt.Sprintf("destination.%s can't be set when destination.type is %q. Set only destination.%s.", attrName, destType.ValueString(), selected))
-		}
+	if v, ok := attrs[wanted].(types.Object); ok && v.IsNull() {
+		diags.AddAttributeError(path.Root("destination").AtName("service_now").AtName(wanted), "Missing Attribute Configuration",
+			fmt.Sprintf("`%s` must be set when `auth_method` is `%s`.", wanted, *authMethod))
 	}
-
-	if selected != "service_now" {
-		return
-	}
-
-	snPath := destPath.AtName("service_now")
-	var authMethod types.String
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, snPath.AtName("auth_method"), &authMethod)...)
-	if resp.Diagnostics.HasError() || authMethod.IsNull() || authMethod.IsUnknown() {
-		return
-	}
-
-	var unused string
-	switch authMethod.ValueString() {
-	case client.NotificationPolicyServiceNowAuthMethodBasic:
-		unused = "oauth_client_credentials"
-	case client.NotificationPolicyServiceNowAuthMethodOAuthClientCredentials:
-		unused = "basic"
-	default:
-		resp.Diagnostics.AddAttributeError(snPath.AtName("auth_method"), "Invalid Auth Method",
-			fmt.Sprintf("Unsupported auth method %q. Supported values: %s, %s.", authMethod.ValueString(),
-				client.NotificationPolicyServiceNowAuthMethodBasic, client.NotificationPolicyServiceNowAuthMethodOAuthClientCredentials))
-		return
-	}
-
-	var unusedObj types.Object
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, snPath.AtName(unused), &unusedObj)...)
-	if !resp.Diagnostics.HasError() && !unusedObj.IsNull() {
-		resp.Diagnostics.AddAttributeError(snPath.AtName(unused), "Conflicting ServiceNow Credentials",
-			fmt.Sprintf("destination.service_now.%s can't be set when auth_method is %q.", unused, authMethod.ValueString()))
+	if v, ok := attrs[other].(types.Object); ok && !v.IsNull() && !v.IsUnknown() {
+		diags.AddAttributeError(path.Root("destination").AtName("service_now").AtName(other), "Invalid Attribute Combination",
+			fmt.Sprintf("`%s` can't be set when `auth_method` is `%s`; set `%s` instead.", other, *authMethod, wanted))
 	}
 }
 
 func (r *NotificationPolicyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan NotificationPolicyResourceModel
+	var data NotificationPolicyResourceModel
 
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	createReq, diags := notificationPolicyRequest(ctx, &plan)
+	createReq, diags := notificationPolicyCreateRequest(ctx, &data)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	tflog.Debug(ctx, "Creating notification policy", map[string]interface{}{
-		"name":             plan.Name.ValueString(),
-		"destination_type": createReq.Destination.Type,
+		"name":             data.Name.ValueString(),
+		"destination_type": data.Destination.Type.ValueString(),
 	})
 
 	policy, err := r.client.CreateNotificationPolicy(ctx, createReq)
@@ -486,28 +358,27 @@ func (r *NotificationPolicyResource) Create(ctx context.Context, req resource.Cr
 		return
 	}
 
-	state, diags := notificationPolicyToState(ctx, policy, &plan)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(notificationPolicyToState(ctx, policy, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *NotificationPolicyResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var prior NotificationPolicyResourceModel
+	var data NotificationPolicyResourceModel
 
-	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	policy, err := r.client.GetNotificationPolicy(ctx, prior.Id.ValueString())
+	policy, err := r.client.GetNotificationPolicy(ctx, data.Id.ValueString())
 	if err != nil {
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			tflog.Warn(ctx, "Notification policy not found, removing from state", map[string]interface{}{"id": prior.Id.ValueString()})
+			tflog.Warn(ctx, "Notification policy not found, removing from state", map[string]interface{}{"id": data.Id.ValueString()})
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -515,47 +386,16 @@ func (r *NotificationPolicyResource) Read(ctx context.Context, req resource.Read
 		return
 	}
 
-	state, diags := notificationPolicyToState(ctx, policy, &prior)
-	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(notificationPolicyToState(ctx, policy, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *NotificationPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan NotificationPolicyResourceModel
-	var current NotificationPolicyResourceModel
-
-	resp.Diagnostics.Append(req.State.Get(ctx, &current)...)
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	updateReq, diags := notificationPolicyRequest(ctx, &plan)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	policy, err := r.client.UpdateNotificationPolicy(ctx, current.Id.ValueString(), updateReq)
-	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update notification policy: %s", err))
-		return
-	}
-
-	state, diags := notificationPolicyToState(ctx, policy, &plan)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
-}
-
-func (r *NotificationPolicyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var data NotificationPolicyResourceModel
 	var state NotificationPolicyResourceModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -563,7 +403,40 @@ func (r *NotificationPolicyResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 
-	if err := r.client.DeleteNotificationPolicy(ctx, state.Id.ValueString()); err != nil {
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	updateReq, diags := notificationPolicyUpdateRequest(ctx, &data)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	policy, err := r.client.UpdateNotificationPolicy(ctx, state.Id.ValueString(), updateReq)
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update notification policy: %s", err))
+		return
+	}
+
+	resp.Diagnostics.Append(notificationPolicyToState(ctx, policy, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *NotificationPolicyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var data NotificationPolicyResourceModel
+
+	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if err := r.client.DeleteNotificationPolicy(ctx, data.Id.ValueString()); err != nil {
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 			return
@@ -577,251 +450,59 @@ func (r *NotificationPolicyResource) ImportState(ctx context.Context, req resour
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// knownStringPtr returns a pointer to the value, or nil when it's null or unknown,
-// so the field is left out of the request and the API keeps its stored value.
-func knownStringPtr(v types.String) *string {
-	if v.IsNull() || v.IsUnknown() {
-		return nil
+func notificationPolicyCreateRequest(ctx context.Context, data *NotificationPolicyResourceModel) (externalEonSdkAPI.CreateNotificationPolicyRequest, diag.Diagnostics) {
+	eventTypes, diags := notificationPolicyEventTypes(ctx, data.EventTypes)
+	destination, destinationDiags := notificationPolicyDestinationRequest(ctx, data.Destination)
+	diags.Append(destinationDiags...)
+	if diags.HasError() {
+		return externalEonSdkAPI.CreateNotificationPolicyRequest{}, diags
 	}
-	s := v.ValueString()
-	return &s
+
+	req := externalEonSdkAPI.NewCreateNotificationPolicyRequest(
+		data.Name.ValueString(),
+		*externalEonSdkAPI.NewNullableNotificationPolicyDestination(destination),
+		eventTypes,
+	)
+	req.SetEnabled(data.Enabled.ValueBool())
+
+	return *req, diags
 }
 
-// notificationPolicyRequest builds the create or update body from the plan. Only
-// the destination object that matches the type is sent.
-func notificationPolicyRequest(ctx context.Context, plan *NotificationPolicyResourceModel) (client.NotificationPolicyRequest, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	req := client.NotificationPolicyRequest{Name: plan.Name.ValueString()}
-
-	if !plan.Enabled.IsNull() && !plan.Enabled.IsUnknown() {
-		enabled := plan.Enabled.ValueBool()
-		req.Enabled = &enabled
+func notificationPolicyUpdateRequest(ctx context.Context, data *NotificationPolicyResourceModel) (externalEonSdkAPI.UpdateNotificationPolicyRequest, diag.Diagnostics) {
+	eventTypes, diags := notificationPolicyEventTypes(ctx, data.EventTypes)
+	destination, destinationDiags := notificationPolicyDestinationRequest(ctx, data.Destination)
+	diags.Append(destinationDiags...)
+	if diags.HasError() {
+		return externalEonSdkAPI.UpdateNotificationPolicyRequest{}, diags
 	}
 
-	req.Events = make([]client.NotificationPolicyEvent, 0, len(plan.Events))
-	for _, event := range plan.Events {
-		req.Events = append(req.Events, client.NotificationPolicyEvent{Type: event.Type.ValueString()})
-	}
+	req := externalEonSdkAPI.NewUpdateNotificationPolicyRequest(
+		data.Name.ValueString(),
+		*externalEonSdkAPI.NewNullableNotificationPolicyDestination(destination),
+		eventTypes,
+	)
+	req.SetEnabled(data.Enabled.ValueBool())
 
-	dest := plan.Destination
-	if dest == nil {
-		diags.AddError("Missing Destination", "destination is required.")
-		return req, diags
-	}
-	req.Destination.Type = dest.Type.ValueString()
-
-	missing := func(attrName string) {
-		diags.AddAttributeError(path.Root("destination").AtName(attrName), "Missing Destination Configuration",
-			fmt.Sprintf("destination.%s is required when destination.type is %q.", attrName, req.Destination.Type))
-	}
-
-	switch req.Destination.Type {
-	case client.NotificationPolicyDestinationTypeSlack:
-		if dest.Slack == nil {
-			missing("slack")
-			break
-		}
-		req.Destination.Slack = &client.NotificationPolicyDestinationSlack{
-			Channel: dest.Slack.Channel.ValueString(),
-			Token:   knownStringPtr(dest.Slack.Token),
-		}
-	case client.NotificationPolicyDestinationTypeEmail:
-		if dest.Email == nil {
-			missing("email")
-			break
-		}
-		email := &client.NotificationPolicyDestinationEmail{}
-		diags.Append(dest.Email.Emails.ElementsAs(ctx, &email.Emails, false)...)
-		req.Destination.Email = email
-	case client.NotificationPolicyDestinationTypeSns:
-		if dest.Sns == nil {
-			missing("sns")
-			break
-		}
-		req.Destination.Sns = &client.NotificationPolicyDestinationSns{TopicArn: dest.Sns.TopicArn.ValueString()}
-	case client.NotificationPolicyDestinationTypeSplunk:
-		if dest.Splunk == nil {
-			missing("splunk")
-			break
-		}
-		req.Destination.Splunk = &client.NotificationPolicyDestinationSplunk{
-			Url:   dest.Splunk.Url.ValueString(),
-			Token: knownStringPtr(dest.Splunk.Token),
-		}
-	case client.NotificationPolicyDestinationTypeWebhook:
-		if dest.Webhook == nil {
-			missing("webhook")
-			break
-		}
-		webhook := &client.NotificationPolicyDestinationWebhook{Url: dest.Webhook.Url.ValueString()}
-		for _, h := range dest.Webhook.Headers {
-			webhook.Headers = append(webhook.Headers, client.NotificationPolicyWebhookHeader{
-				Name:  h.Name.ValueString(),
-				Value: knownStringPtr(h.Value),
-			})
-		}
-		req.Destination.Webhook = webhook
-	case client.NotificationPolicyDestinationTypeServiceNow:
-		if dest.ServiceNow == nil {
-			missing("service_now")
-			break
-		}
-		sn := &client.NotificationPolicyDestinationServiceNow{
-			InstanceUrl: dest.ServiceNow.InstanceUrl.ValueString(),
-			AuthMethod:  knownStringPtr(dest.ServiceNow.AuthMethod),
-		}
-		if b := dest.ServiceNow.Basic; b != nil {
-			sn.Basic = &client.NotificationPolicyServiceNowBasicCredentials{Username: b.Username.ValueString(), Password: b.Password.ValueString()}
-		}
-		if o := dest.ServiceNow.OAuthClientCredentials; o != nil {
-			sn.OAuthClientCredentials = &client.NotificationPolicyServiceNowOAuthClientCredentials{ClientId: o.ClientId.ValueString(), ClientSecret: o.ClientSecret.ValueString()}
-		}
-		req.Destination.ServiceNow = sn
-	case client.NotificationPolicyDestinationTypeDatadog:
-		if dest.Datadog == nil {
-			missing("datadog")
-			break
-		}
-		req.Destination.Datadog = &client.NotificationPolicyDestinationDatadog{
-			Site:   dest.Datadog.Site.ValueString(),
-			ApiKey: knownStringPtr(dest.Datadog.ApiKey),
-		}
-	default:
-		diags.AddAttributeError(path.Root("destination").AtName("type"), "Invalid Destination Type",
-			fmt.Sprintf("Unsupported destination type %q. Supported values: %s.", req.Destination.Type, strings.Join(notificationPolicyDestinationTypes, ", ")))
-	}
-
-	return req, diags
+	return *req, diags
 }
 
-// notificationPolicyToState builds the state from the API policy. The API never
-// returns credentials, so they're copied from prior (the plan or the previous
-// state) when the destination type, and for ServiceNow the auth method, still
-// match. This keeps credentials out of drift detection.
-func notificationPolicyToState(ctx context.Context, policy *client.NotificationPolicy, prior *NotificationPolicyResourceModel) (*NotificationPolicyResourceModel, diag.Diagnostics) {
+// notificationPolicyToState maps the API response onto data. The destination's credentials are not part of the
+// response, so they are kept from data's current destination.
+func notificationPolicyToState(ctx context.Context, policy *externalEonSdkAPI.NotificationPolicy, data *NotificationPolicyResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	events := make([]NotificationPolicyEventModel, 0, len(policy.Events))
-	for _, event := range policy.Events {
-		events = append(events, NotificationPolicyEventModel{Type: types.StringValue(event.Type)})
-	}
+	data.Id = types.StringValue(policy.GetId())
+	data.Name = types.StringValue(policy.GetName())
+	data.Enabled = types.BoolValue(policy.GetEnabled())
 
-	state := &NotificationPolicyResourceModel{
-		Id:          types.StringValue(policy.Id),
-		Name:        types.StringValue(policy.Name),
-		Enabled:     types.BoolValue(policy.Enabled),
-		Events:      events,
-		Destination: &NotificationPolicyDestinationModel{Type: types.StringValue(policy.Destination.Type)},
-	}
+	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEventTypes())
+	diags.Append(eventTypeDiags...)
+	data.EventTypes = eventTypes
 
-	var priorDest NotificationPolicyDestinationModel
-	if prior != nil && prior.Destination != nil {
-		priorDest = *prior.Destination
-	}
+	apiDestination := policy.GetDestination()
+	destination, destinationDiags := notificationPolicyDestinationToModel(ctx, &apiDestination, data.Destination)
+	diags.Append(destinationDiags...)
+	data.Destination = destination
 
-	dest := state.Destination
-	api := policy.Destination
-
-	switch api.Type {
-	case client.NotificationPolicyDestinationTypeSlack:
-		if api.Slack != nil {
-			dest.Slack = &NotificationPolicySlackModel{Channel: types.StringValue(api.Slack.Channel), Token: types.StringNull()}
-			if priorDest.Slack != nil {
-				dest.Slack.Token = priorDest.Slack.Token
-			}
-		}
-	case client.NotificationPolicyDestinationTypeEmail:
-		if api.Email != nil {
-			emails, d := types.SetValueFrom(ctx, types.StringType, api.Email.Emails)
-			diags.Append(d...)
-			dest.Email = &NotificationPolicyEmailModel{Emails: emails}
-		}
-	case client.NotificationPolicyDestinationTypeSns:
-		if api.Sns != nil {
-			dest.Sns = &NotificationPolicySnsModel{TopicArn: types.StringValue(api.Sns.TopicArn)}
-		}
-	case client.NotificationPolicyDestinationTypeSplunk:
-		if api.Splunk != nil {
-			dest.Splunk = &NotificationPolicySplunkModel{Url: types.StringValue(api.Splunk.Url), Token: types.StringNull()}
-			if priorDest.Splunk != nil {
-				dest.Splunk.Token = priorDest.Splunk.Token
-			}
-		}
-	case client.NotificationPolicyDestinationTypeWebhook:
-		if api.Webhook != nil {
-			dest.Webhook = &NotificationPolicyWebhookModel{
-				Url:     types.StringValue(api.Webhook.Url),
-				Headers: webhookHeadersToState(api.Webhook.Headers, priorDest.Webhook),
-			}
-		}
-	case client.NotificationPolicyDestinationTypeServiceNow:
-		if api.ServiceNow != nil {
-			dest.ServiceNow = serviceNowToState(api.ServiceNow, priorDest.ServiceNow)
-		}
-	case client.NotificationPolicyDestinationTypeDatadog:
-		if api.Datadog != nil {
-			dest.Datadog = &NotificationPolicyDatadogModel{Site: types.StringValue(api.Datadog.Site), ApiKey: types.StringNull()}
-			if priorDest.Datadog != nil {
-				dest.Datadog.ApiKey = priorDest.Datadog.ApiKey
-			}
-		}
-	}
-
-	return state, diags
-}
-
-// webhookHeadersToState returns the headers in the API's order, each with the value
-// that prior holds for the same name (names are case-insensitive). A header that
-// prior doesn't have, for example after an import, gets a null value.
-func webhookHeadersToState(apiHeaders []client.NotificationPolicyWebhookHeader, prior *NotificationPolicyWebhookModel) []NotificationPolicyWebhookHeaderModel {
-	var priorHeaders []NotificationPolicyWebhookHeaderModel
-	if prior != nil {
-		priorHeaders = prior.Headers
-	}
-
-	if len(apiHeaders) == 0 {
-		// Keep an empty list in the configuration from turning into null.
-		if priorHeaders != nil {
-			return []NotificationPolicyWebhookHeaderModel{}
-		}
-		return nil
-	}
-
-	values := make(map[string]types.String, len(priorHeaders))
-	for _, h := range priorHeaders {
-		values[strings.ToLower(h.Name.ValueString())] = h.Value
-	}
-
-	headers := make([]NotificationPolicyWebhookHeaderModel, 0, len(apiHeaders))
-	for _, h := range apiHeaders {
-		value, ok := values[strings.ToLower(h.Name)]
-		if !ok {
-			value = types.StringNull()
-		}
-		headers = append(headers, NotificationPolicyWebhookHeaderModel{Name: types.StringValue(h.Name), Value: value})
-	}
-	return headers
-}
-
-// serviceNowToState keeps the credentials from prior only for the auth method the
-// API reports. The API omits the auth method when it can't read the stored
-// credentials; then the auth method from prior is kept.
-func serviceNowToState(api *client.NotificationPolicyDestinationServiceNow, prior *NotificationPolicyServiceNowModel) *NotificationPolicyServiceNowModel {
-	sn := &NotificationPolicyServiceNowModel{InstanceUrl: types.StringValue(api.InstanceUrl), AuthMethod: types.StringNull()}
-	if api.AuthMethod != nil && *api.AuthMethod != "" {
-		sn.AuthMethod = types.StringValue(*api.AuthMethod)
-	} else if prior != nil {
-		sn.AuthMethod = prior.AuthMethod
-	}
-
-	if prior == nil {
-		return sn
-	}
-	switch sn.AuthMethod.ValueString() {
-	case client.NotificationPolicyServiceNowAuthMethodBasic:
-		sn.Basic = prior.Basic
-	case client.NotificationPolicyServiceNowAuthMethodOAuthClientCredentials:
-		sn.OAuthClientCredentials = prior.OAuthClientCredentials
-	}
-	return sn
+	return diags
 }

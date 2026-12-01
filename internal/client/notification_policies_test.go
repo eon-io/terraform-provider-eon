@@ -9,44 +9,50 @@ import (
 	"strings"
 	"testing"
 
+	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const notificationPoliciesPath = "/api/v1/projects/project-1/notification-policies"
-const notificationPolicyPath = notificationPoliciesPath + "/np-1"
+const notificationPolicyPath = "/api/v1/projects/project-1/notification-policies/np-1"
 
-const notificationPolicyResponseBody = `{
+const notificationPolicyResponse = `{
 	"notificationPolicy": {
 		"id": "np-1",
 		"name": "SOC Slack alerts",
 		"enabled": true,
 		"destination": {"type": "SLACK", "slack": {"channel": "C0123456789"}},
-		"events": [{"type": "BACKUP_JOB_FAILED"}, {"type": "SOME_FUTURE_EVENT"}]
+		"eventTypes": ["BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"]
 	}
 }`
 
-const notificationPolicyMPABody = `{"actionApprovalRequest": {"id": "mpa-1"}, "mpaPolicies": {}}`
+const notificationPoliciesListResponse = `{
+	"notificationPolicies": [
+		{
+			"id": "np-1",
+			"name": "SOC Slack alerts",
+			"enabled": true,
+			"destination": {"type": "EMAIL", "email": {"emails": ["soc@example.com"]}},
+			"eventTypes": ["BACKUP_JOB_FAILED"]
+		}
+	],
+	"totalCount": 1
+}`
 
-func jsonResponse(status int, body string) *http.Response {
-	return &http.Response{
-		StatusCode: status,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
+func notificationPolicyDestination() externalEonSdkAPI.NullableNotificationPolicyDestination {
+	slack := externalEonSdkAPI.NewNotificationPolicyDestinationSlack("C0123456789")
+	slack.SetToken("xoxb-secret")
+	dest := externalEonSdkAPI.NewNotificationPolicyDestination(externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK)
+	dest.SetSlack(*slack)
+	return *externalEonSdkAPI.NewNullableNotificationPolicyDestination(dest)
 }
 
-func slackRequest() NotificationPolicyRequest {
-	token := "xoxb-secret"
-	enabled := true
-	return NotificationPolicyRequest{
-		Name:    "SOC Slack alerts",
-		Enabled: &enabled,
-		Events:  []NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
-		Destination: NotificationPolicyDestination{
-			Type:  NotificationPolicyDestinationTypeSlack,
-			Slack: &NotificationPolicyDestinationSlack{Channel: "C0123456789", Token: &token},
-		},
+func jsonResponse(statusCode int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: statusCode,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
 
@@ -59,10 +65,13 @@ func TestCreateNotificationPolicy(t *testing.T) {
 		body       string
 		wantErr    bool
 	}{
-		{name: "success", statusCode: http.StatusOK, body: notificationPolicyResponseBody},
+		{name: "success", statusCode: http.StatusOK, body: notificationPolicyResponse},
+		{name: "created", statusCode: http.StatusCreated, body: notificationPolicyResponse},
 		{name: "empty body", statusCode: http.StatusOK, body: `{"notificationPolicy":null}`, wantErr: true},
 		{name: "bad request", statusCode: http.StatusBadRequest, body: `{"message":"invalid"}`, wantErr: true},
 		{name: "conflict", statusCode: http.StatusConflict, body: `{"message":"already exists"}`, wantErr: true},
+		{name: "server error", statusCode: http.StatusInternalServerError, body: `{"message":"boom"}`, wantErr: true},
+		{name: "unexpected status", statusCode: http.StatusAccepted, body: notificationPolicyResponse, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -72,35 +81,37 @@ func TestCreateNotificationPolicy(t *testing.T) {
 			c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				assert.Equal(t, notificationPoliciesPath, r.URL.Path)
-				assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
-				var sent map[string]any
+				var sent externalEonSdkAPI.CreateNotificationPolicyRequest
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
-				assert.Equal(t, "SOC Slack alerts", sent["name"])
-				assert.Equal(t, true, sent["enabled"])
-				dest := sent["destination"].(map[string]any)
-				assert.Equal(t, "SLACK", dest["type"])
-				assert.Equal(t, map[string]any{"channel": "C0123456789", "token": "xoxb-secret"}, dest["slack"])
-				for _, other := range []string{"email", "sns", "splunk", "webhook", "serviceNow", "datadog"} {
-					assert.NotContains(t, dest, other)
-				}
-				assert.Equal(t, []any{map[string]any{"type": "BACKUP_JOB_FAILED"}}, sent["events"])
-				assert.NotContains(t, sent, "eventTypes")
-				assert.NotContains(t, sent, "eventFilters")
+				assert.Equal(t, "SOC Slack alerts", sent.GetName())
+				assert.True(t, sent.GetEnabled())
+				assert.Equal(t, []externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED}, sent.GetEventTypes())
+				sentDest := sent.GetDestination()
+				assert.Equal(t, externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK, sentDest.GetType())
+				sentSlack := sentDest.GetSlack()
+				assert.Equal(t, "xoxb-secret", sentSlack.GetToken())
 
 				return jsonResponse(tt.statusCode, tt.body), nil
 			}))
 
-			policy, err := c.CreateNotificationPolicy(context.Background(), slackRequest())
+			req := externalEonSdkAPI.NewCreateNotificationPolicyRequest(
+				"SOC Slack alerts",
+				notificationPolicyDestination(),
+				[]externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED},
+			)
+
+			policy, err := c.CreateNotificationPolicy(context.Background(), *req)
 			if tt.wantErr {
-				require.Error(t, err)
+				assert.Error(t, err)
+				assert.Nil(t, policy)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, "np-1", policy.Id)
-			assert.Equal(t, "C0123456789", policy.Destination.Slack.Channel)
-			assert.Nil(t, policy.Destination.Slack.Token)
-			assert.Equal(t, []NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}, {Type: "SOME_FUTURE_EVENT"}}, policy.Events)
+			assert.Equal(t, "np-1", policy.GetId())
+			assert.Equal(t, "SOC Slack alerts", policy.GetName())
+			assert.True(t, policy.GetEnabled())
+			assert.Len(t, policy.GetEventTypes(), 2)
 		})
 	}
 }
@@ -108,30 +119,49 @@ func TestCreateNotificationPolicy(t *testing.T) {
 func TestGetNotificationPolicy(t *testing.T) {
 	t.Parallel()
 
-	t.Run("success", func(t *testing.T) {
-		t.Parallel()
-		c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			assert.Equal(t, http.MethodGet, r.Method)
-			assert.Equal(t, notificationPolicyPath, r.URL.Path)
-			return jsonResponse(http.StatusOK, notificationPolicyResponseBody), nil
-		}))
+	tests := []struct {
+		name         string
+		statusCode   int
+		body         string
+		wantErr      bool
+		wantNotFound bool
+	}{
+		{name: "success", statusCode: http.StatusOK, body: notificationPolicyResponse},
+		{name: "not found", statusCode: http.StatusNotFound, body: `{"message":"not found"}`, wantErr: true, wantNotFound: true},
+		{name: "null policy treated as not found", statusCode: http.StatusOK, body: `{"notificationPolicy":null}`, wantErr: true, wantNotFound: true},
+		{name: "server error", statusCode: http.StatusInternalServerError, body: `{"message":"boom"}`, wantErr: true},
+		{name: "unexpected status", statusCode: http.StatusAccepted, body: notificationPolicyResponse, wantErr: true},
+	}
 
-		policy, err := c.GetNotificationPolicy(context.Background(), "np-1")
-		require.NoError(t, err)
-		assert.Equal(t, "SOC Slack alerts", policy.Name)
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("not found", func(t *testing.T) {
-		t.Parallel()
-		c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
-		}))
+			c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, notificationPolicyPath, r.URL.Path)
+				return jsonResponse(tt.statusCode, tt.body), nil
+			}))
 
-		_, err := c.GetNotificationPolicy(context.Background(), "np-1")
-		var apiErr *APIError
-		require.True(t, errors.As(err, &apiErr))
-		assert.Equal(t, http.StatusNotFound, apiErr.StatusCode)
-	})
+			policy, err := c.GetNotificationPolicy(context.Background(), "np-1")
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Nil(t, policy)
+				var apiErr *APIError
+				if tt.wantNotFound {
+					require.True(t, errors.As(err, &apiErr), "expected *APIError, got %T", err)
+					assert.Equal(t, http.StatusNotFound, apiErr.StatusCode)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "np-1", policy.GetId())
+			destination := policy.GetDestination()
+			assert.Equal(t, externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK, destination.GetType())
+			slack := destination.GetSlack()
+			assert.Equal(t, "C0123456789", slack.GetChannel())
+		})
+	}
 }
 
 func TestUpdateNotificationPolicy(t *testing.T) {
@@ -141,11 +171,14 @@ func TestUpdateNotificationPolicy(t *testing.T) {
 		name       string
 		statusCode int
 		body       string
-		wantErr    string
+		wantErr    bool
+		wantMPA    bool
 	}{
-		{name: "success", statusCode: http.StatusOK, body: notificationPolicyResponseBody},
-		{name: "mpa intercepted", statusCode: http.StatusCreated, body: notificationPolicyMPABody, wantErr: `Multi-Party Approval (MPA request ID "mpa-1")`},
-		{name: "not found", statusCode: http.StatusNotFound, body: `{"message":"not found"}`, wantErr: "API error 404"},
+		{name: "success", statusCode: http.StatusOK, body: notificationPolicyResponse},
+		{name: "empty body", statusCode: http.StatusOK, body: `{}`, wantErr: true},
+		{name: "intercepted by MPA", statusCode: http.StatusCreated, body: mpaInterceptedBody, wantErr: true, wantMPA: true},
+		{name: "bad request", statusCode: http.StatusBadRequest, body: `{"message":"invalid"}`, wantErr: true},
+		{name: "not found", statusCode: http.StatusNotFound, body: `{"message":"not found"}`, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -155,17 +188,33 @@ func TestUpdateNotificationPolicy(t *testing.T) {
 			c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				assert.Equal(t, http.MethodPut, r.Method)
 				assert.Equal(t, notificationPolicyPath, r.URL.Path)
+
+				var sent externalEonSdkAPI.UpdateNotificationPolicyRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
+				assert.Equal(t, "renamed", sent.GetName())
+				assert.False(t, sent.GetEnabled())
+
 				return jsonResponse(tt.statusCode, tt.body), nil
 			}))
 
-			policy, err := c.UpdateNotificationPolicy(context.Background(), "np-1", slackRequest())
-			if tt.wantErr != "" {
+			req := externalEonSdkAPI.NewUpdateNotificationPolicyRequest(
+				"renamed",
+				notificationPolicyDestination(),
+				[]externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED},
+			)
+			req.SetEnabled(false)
+
+			policy, err := c.UpdateNotificationPolicy(context.Background(), "np-1", *req)
+			if tt.wantErr {
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Nil(t, policy)
+				if tt.wantMPA {
+					assert.Contains(t, err.Error(), mpaRequiredMessage)
+				}
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, "np-1", policy.Id)
+			assert.Equal(t, "np-1", policy.GetId())
 		})
 	}
 }
@@ -174,16 +223,19 @@ func TestDeleteNotificationPolicy(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		statusCode int
-		body       string
-		wantErr    string
-		wantStatus int
+		name           string
+		statusCode     int
+		body           string
+		wantErr        bool
+		wantMPA        bool
+		wantStatusCode int
 	}{
-		{name: "success", statusCode: http.StatusOK, body: `{}`},
-		{name: "no content", statusCode: http.StatusNoContent, body: ``},
-		{name: "mpa intercepted", statusCode: http.StatusCreated, body: notificationPolicyMPABody, wantErr: `Multi-Party Approval (MPA request ID "mpa-1")`},
-		{name: "not found", statusCode: http.StatusNotFound, body: `{"message":"not found"}`, wantErr: "API error 404", wantStatus: http.StatusNotFound},
+		{name: "success no content", statusCode: http.StatusNoContent, body: ``},
+		{name: "success ok", statusCode: http.StatusOK, body: `{}`},
+		{name: "intercepted by MPA", statusCode: http.StatusCreated, body: mpaInterceptedBody, wantErr: true, wantMPA: true},
+		{name: "not found", statusCode: http.StatusNotFound, body: `{"message":"not found"}`, wantErr: true, wantStatusCode: http.StatusNotFound},
+		{name: "server error", statusCode: http.StatusInternalServerError, body: `{"message":"boom"}`, wantErr: true, wantStatusCode: http.StatusInternalServerError},
+		{name: "unexpected status", statusCode: http.StatusAccepted, body: `{}`, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -197,17 +249,59 @@ func TestDeleteNotificationPolicy(t *testing.T) {
 			}))
 
 			err := c.DeleteNotificationPolicy(context.Background(), "np-1")
-			if tt.wantErr == "" {
-				require.NoError(t, err)
+			if tt.wantErr {
+				require.Error(t, err)
+				if tt.wantMPA {
+					assert.Contains(t, err.Error(), mpaRequiredMessage)
+				}
+				if tt.wantStatusCode != 0 {
+					var apiErr *APIError
+					require.True(t, errors.As(err, &apiErr), "expected *APIError, got %T", err)
+					assert.Equal(t, tt.wantStatusCode, apiErr.StatusCode)
+				}
 				return
 			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.wantErr)
-			if tt.wantStatus != 0 {
-				var apiErr *APIError
-				require.True(t, errors.As(err, &apiErr))
-				assert.Equal(t, tt.wantStatus, apiErr.StatusCode)
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestListNotificationPolicies(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+		wantErr    bool
+		wantLen    int
+	}{
+		{name: "success", statusCode: http.StatusOK, body: notificationPoliciesListResponse, wantLen: 1},
+		{name: "empty", statusCode: http.StatusOK, body: `{"notificationPolicies":[],"totalCount":0}`, wantLen: 0},
+		{name: "failure", statusCode: http.StatusInternalServerError, body: `{"message":"boom"}`, wantErr: true},
+		{name: "unexpected status", statusCode: http.StatusAccepted, body: notificationPoliciesListResponse, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, notificationPoliciesPath+"/list", r.URL.Path)
+				assert.Equal(t, "100", r.URL.Query().Get("pageSize"))
+				return jsonResponse(tt.statusCode, tt.body), nil
+			}))
+
+			policies, err := c.ListNotificationPolicies(context.Background())
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, policies)
+				return
 			}
+			require.NoError(t, err)
+			assert.NotNil(t, policies)
+			assert.Len(t, policies, tt.wantLen)
 		})
 	}
 }
@@ -215,64 +309,35 @@ func TestDeleteNotificationPolicy(t *testing.T) {
 func TestListNotificationPoliciesPaginates(t *testing.T) {
 	t.Parallel()
 
-	var calls int
+	pages := map[string]string{
+		"":       `{"notificationPolicies":[{"id":"np-1","name":"a","enabled":true,"destination":{"type":"SNS","sns":{"topicArn":"arn:aws:sns:us-east-1:123456789012:a"}},"eventTypes":["BACKUP_JOB_FAILED"]}],"totalCount":2,"nextToken":"page-2"}`,
+		"page-2": `{"notificationPolicies":[{"id":"np-2","name":"b","enabled":false,"destination":{"type":"SNS","sns":{"topicArn":"arn:aws:sns:us-east-1:123456789012:b"}},"eventTypes":["BACKUP_JOB_FAILED"]}],"totalCount":2}`,
+	}
+
 	c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		calls++
-		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, notificationPoliciesPath+"/list", r.URL.Path)
-
-		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{}`, string(body))
-
-		switch r.URL.Query().Get("pageToken") {
-		case "":
-			return jsonResponse(http.StatusOK, `{
-				"notificationPolicies": [{"id": "np-1", "name": "a", "enabled": true, "destination": {"type": "SNS", "sns": {"topicArn": "arn"}}, "events": [{"type": "BACKUP_JOB_FAILED"}]}],
-				"nextToken": "page-2",
-				"totalCount": 2
-			}`), nil
-		case "page-2":
-			return jsonResponse(http.StatusOK, `{
-				"notificationPolicies": [{"id": "np-2", "name": "b", "enabled": false, "destination": {"type": "EMAIL", "email": {"emails": ["soc@example.com"]}}, "events": [{"type": "RESTORE_JOB_FAILED"}]}],
-				"totalCount": 2
-			}`), nil
-		default:
-			t.Fatalf("unexpected page token %q", r.URL.Query().Get("pageToken"))
-			return nil, nil
-		}
+		body, ok := pages[r.URL.Query().Get("pageToken")]
+		require.True(t, ok, "unexpected page token %q", r.URL.Query().Get("pageToken"))
+		return jsonResponse(http.StatusOK, body), nil
 	}))
 
 	policies, err := c.ListNotificationPolicies(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, 2, calls)
 	require.Len(t, policies, 2)
-	assert.Equal(t, "np-1", policies[0].Id)
-	assert.Equal(t, "arn", policies[0].Destination.Sns.TopicArn)
-	assert.Equal(t, "np-2", policies[1].Id)
-	assert.Equal(t, []string{"soc@example.com"}, policies[1].Destination.Email.Emails)
+	assert.Equal(t, "np-1", policies[0].GetId())
+	assert.Equal(t, "np-2", policies[1].GetId())
 }
 
-func TestNotificationPolicyRequestOmitsUnsetCredentials(t *testing.T) {
+func TestListNotificationPoliciesSecondPageFailure(t *testing.T) {
 	t.Parallel()
 
-	req := NotificationPolicyRequest{
-		Name:   "webhook",
-		Events: []NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
-		Destination: NotificationPolicyDestination{
-			Type: NotificationPolicyDestinationTypeWebhook,
-			Webhook: &NotificationPolicyDestinationWebhook{
-				Url:     "https://hooks.example.com",
-				Headers: []NotificationPolicyWebhookHeader{{Name: "X-Keep"}},
-			},
-		},
-	}
+	c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("pageToken") == "" {
+			return jsonResponse(http.StatusOK, `{"notificationPolicies":[],"nextToken":"page-2"}`), nil
+		}
+		return jsonResponse(http.StatusInternalServerError, `{"message":"boom"}`), nil
+	}))
 
-	encoded, err := json.Marshal(req)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{
-		"name": "webhook",
-		"events": [{"type": "BACKUP_JOB_FAILED"}],
-		"destination": {"type": "WEBHOOK", "webhook": {"url": "https://hooks.example.com", "headers": [{"name": "X-Keep"}]}}
-	}`, string(encoded))
+	policies, err := c.ListNotificationPolicies(context.Background())
+	require.Error(t, err)
+	assert.Nil(t, policies)
 }

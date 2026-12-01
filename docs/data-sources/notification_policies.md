@@ -3,20 +3,20 @@
 page_title: "eon_notification_policies Data Source - terraform-provider-eon"
 subcategory: ""
 description: |-
-  Retrieves a list of notification policies in the Eon project. Destination credentials are write-only in the Eon API, so they aren't returned.
+  Retrieves a list of notification policies in the Eon project. Credentials such as tokens and header values are never returned.
 ---
 
 # eon_notification_policies (Data Source)
 
-Retrieves a list of notification policies in the Eon project. Destination credentials are write-only in the Eon API, so they aren't returned.
+Retrieves a list of notification policies in the Eon project. Credentials such as tokens and header values are never returned.
 
 ## Example Usage
 
 ```terraform
 data "eon_notification_policies" "all" {}
 
-output "slack_notification_policy_ids" {
-  value = [for policy in data.eon_notification_policies.all.policies : policy.id if policy.destination.type == "SLACK"]
+output "enabled_notification_policy_names" {
+  value = [for policy in data.eon_notification_policies.all.policies : policy.name if policy.enabled]
 }
 ```
 
@@ -32,9 +32,9 @@ output "slack_notification_policy_ids" {
 
 Read-Only:
 
-- `destination` (Attributes) Where notifications are sent. Only the nested attribute that matches `type` is set. (see [below for nested schema](#nestedatt--policies--destination))
-- `enabled` (Boolean) Whether the notification policy sends notifications.
-- `events` (Attributes Set) Events that trigger a notification. (see [below for nested schema](#nestedatt--policies--events))
+- `destination` (Attributes) Where notifications are sent. The attribute matching `type` is set; the others are null. (see [below for nested schema](#nestedatt--policies--destination))
+- `enabled` (Boolean) Whether the notification policy is enabled.
+- `event_types` (Set of String) Events that trigger a notification.
 - `id` (String) Eon-assigned ID of the notification policy.
 - `name` (String) Display name of the notification policy.
 
@@ -43,21 +43,21 @@ Read-Only:
 
 Read-Only:
 
-- `datadog` (Attributes) Datadog destination. (see [below for nested schema](#nestedatt--policies--destination--datadog))
-- `email` (Attributes) Email destination. (see [below for nested schema](#nestedatt--policies--destination--email))
-- `service_now` (Attributes) ServiceNow destination. (see [below for nested schema](#nestedatt--policies--destination--service_now))
-- `slack` (Attributes) Slack destination. (see [below for nested schema](#nestedatt--policies--destination--slack))
-- `sns` (Attributes) Amazon SNS destination. (see [below for nested schema](#nestedatt--policies--destination--sns))
-- `splunk` (Attributes) Splunk destination. (see [below for nested schema](#nestedatt--policies--destination--splunk))
-- `type` (String) Destination type. Possible values: `SLACK`, `EMAIL`, `SNS`, `SPLUNK`, `WEBHOOK`, `SERVICE_NOW`, `DATADOG`.
-- `webhook` (Attributes) Webhook destination. (see [below for nested schema](#nestedatt--policies--destination--webhook))
+- `datadog` (Attributes) Datadog settings. Set when `type` is `DATADOG`. (see [below for nested schema](#nestedatt--policies--destination--datadog))
+- `email` (Attributes) Email settings. Set when `type` is `EMAIL`. (see [below for nested schema](#nestedatt--policies--destination--email))
+- `service_now` (Attributes) ServiceNow settings. Set when `type` is `SERVICE_NOW`. (see [below for nested schema](#nestedatt--policies--destination--service_now))
+- `slack` (Attributes) Slack settings. Set when `type` is `SLACK`. (see [below for nested schema](#nestedatt--policies--destination--slack))
+- `sns` (Attributes) Amazon SNS settings. Set when `type` is `SNS`. (see [below for nested schema](#nestedatt--policies--destination--sns))
+- `splunk` (Attributes) Splunk settings. Set when `type` is `SPLUNK`. (see [below for nested schema](#nestedatt--policies--destination--splunk))
+- `type` (String) Kind of destination. Possible values: `SLACK`, `EMAIL`, `SNS`, `SPLUNK`, `WEBHOOK`, `SERVICE_NOW`, `DATADOG`.
+- `webhook` (Attributes) Webhook settings. Set when `type` is `WEBHOOK`. (see [below for nested schema](#nestedatt--policies--destination--webhook))
 
 <a id="nestedatt--policies--destination--datadog"></a>
 ### Nested Schema for `policies.destination.datadog`
 
 Read-Only:
 
-- `site` (String) Datadog site.
+- `site` (String) Datadog site notifications are sent to.
 
 
 <a id="nestedatt--policies--destination--email"></a>
@@ -73,7 +73,7 @@ Read-Only:
 
 Read-Only:
 
-- `auth_method` (String) How Eon authenticates to ServiceNow. Possible values: `BASIC`, `OAUTH_CLIENT_CREDENTIALS`. Null when the stored credentials can't be read.
+- `auth_method` (String) How Eon authenticates to ServiceNow. Possible values: `BASIC`, `OAUTH_CLIENT_CREDENTIALS`.
 - `instance_url` (String) ServiceNow instance URL.
 
 
@@ -82,7 +82,7 @@ Read-Only:
 
 Read-Only:
 
-- `channel` (String) ID of the Slack channel.
+- `channel` (String) ID of the Slack channel notifications are sent to.
 
 
 <a id="nestedatt--policies--destination--sns"></a>
@@ -90,7 +90,7 @@ Read-Only:
 
 Read-Only:
 
-- `topic_arn` (String) ARN of the SNS topic.
+- `topic_arn` (String) ARN of the SNS topic notifications are sent to.
 
 
 <a id="nestedatt--policies--destination--splunk"></a>
@@ -106,14 +106,5 @@ Read-Only:
 
 Read-Only:
 
-- `header_names` (List of String) Names of the custom headers sent with each request. Header values are write-only.
+- `header_names` (List of String) Names of the custom headers sent with each request. Header values are never returned.
 - `url` (String) URL of the webhook endpoint.
-
-
-
-<a id="nestedatt--policies--events"></a>
-### Nested Schema for `policies.events`
-
-Read-Only:
-
-- `type` (String) Event type, such as `BACKUP_JOB_FAILED`.

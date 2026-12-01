@@ -3,17 +3,14 @@
 page_title: "eon_notification_policy Resource - terraform-provider-eon"
 subcategory: ""
 description: |-
-  Manages a notification policy: sends a notification to one destination, such as Slack, email or a webhook, when selected events happen in the Eon project.
-  Destination credentials (tokens, API keys, passwords and webhook header values) are write-only in the Eon API. They're marked sensitive and stored in the Terraform state from your configuration, and changes made to them outside Terraform aren't detected.
+  Manages a notification policy: sends a notification to a destination, such as Slack, email or a webhook, when any of the selected events occurs in the Eon project. The API never returns credentials (tokens, API keys, passwords and header values), so Terraform keeps the values from your configuration and can't detect when they change outside Terraform.
   ~> Event filters aren't supported yet. Every apply replaces the whole policy, so it removes event filters that were set on the policy in the Eon console.
   Updating or deleting a policy can be protected by an action approval policy. In that case the apply fails with the ID of the action approval request that Eon created. Get the request approved, then run the apply again.
 ---
 
 # eon_notification_policy (Resource)
 
-Manages a notification policy: sends a notification to one destination, such as Slack, email or a webhook, when selected events happen in the Eon project.
-
-Destination credentials (tokens, API keys, passwords and webhook header values) are write-only in the Eon API. They're marked sensitive and stored in the Terraform state from your configuration, and changes made to them outside Terraform aren't detected.
+Manages a notification policy: sends a notification to a destination, such as Slack, email or a webhook, when any of the selected events occurs in the Eon project. The API never returns credentials (tokens, API keys, passwords and header values), so Terraform keeps the values from your configuration and can't detect when they change outside Terraform.
 
 ~> **Event filters aren't supported yet.** Every apply replaces the whole policy, so it removes event filters that were set on the policy in the Eon console.
 
@@ -22,26 +19,10 @@ Updating or deleting a policy can be protected by an action approval policy. In 
 ## Example Usage
 
 ```terraform
-variable "slack_bot_token" {
-  type      = string
-  sensitive = true
-}
-
-variable "webhook_auth_header" {
-  type      = string
-  sensitive = true
-}
-
-# Send failed backup and restore jobs to a Slack channel
-resource "eon_notification_policy" "soc_slack" {
-  name = "SOC Slack alerts"
-
-  event {
-    type = "BACKUP_JOB_FAILED"
-  }
-  event {
-    type = "RESTORE_JOB_FAILED"
-  }
+# Post failed backup and restore jobs to a Slack channel
+resource "eon_notification_policy" "slack_failures" {
+  name        = "Job failures to Slack"
+  event_types = ["BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"]
 
   destination = {
     type = "SLACK"
@@ -52,39 +33,24 @@ resource "eon_notification_policy" "soc_slack" {
   }
 }
 
-# Email the backup team when a backup policy changes
-resource "eon_notification_policy" "policy_changes" {
-  name = "Backup policy changes"
-
-  event {
-    type = "BACKUP_POLICY_CREATED"
-  }
-  event {
-    type = "BACKUP_POLICY_UPDATED"
-  }
-  event {
-    type = "BACKUP_POLICY_DELETED"
-  }
+# Email the security team when ransomware is detected
+resource "eon_notification_policy" "ransomware_email" {
+  name        = "Ransomware alerts"
+  enabled     = true
+  event_types = ["RANSOMWARE_DETECTED_IN_RESOURCE", "RANSOMWARE_DETECTED_IN_SNAPSHOT"]
 
   destination = {
     type = "EMAIL"
     email = {
-      emails = ["backup-team@example.com"]
+      emails = ["security@example.com", "oncall@example.com"]
     }
   }
 }
 
-# Send ransomware detections to a webhook with an authorization header.
-# Header values are write-only: Eon never returns them.
-resource "eon_notification_policy" "ransomware_webhook" {
-  name    = "Ransomware webhook"
-  enabled = true
-  event {
-    type = "RANSOMWARE_DETECTED_IN_RESOURCE"
-  }
-  event {
-    type = "RANSOMWARE_DETECTED_IN_SNAPSHOT"
-  }
+# Send backup policy changes to a webhook with an authorization header
+resource "eon_notification_policy" "policy_changes_webhook" {
+  name        = "Backup policy changes"
+  event_types = ["BACKUP_POLICY_CREATED", "BACKUP_POLICY_UPDATED", "BACKUP_POLICY_DELETED"]
 
   destination = {
     type = "WEBHOOK"
@@ -93,7 +59,7 @@ resource "eon_notification_policy" "ransomware_webhook" {
       headers = [
         {
           name  = "Authorization"
-          value = var.webhook_auth_header
+          value = "Bearer ${var.webhook_token}"
         },
       ]
     }
@@ -106,13 +72,13 @@ resource "eon_notification_policy" "ransomware_webhook" {
 
 ### Required
 
-- `destination` (Attributes) Where notifications are sent. Set `type`, and set only the nested attribute that matches it. (see [below for nested schema](#nestedatt--destination))
+- `destination` (Attributes) Where notifications are sent. Set `type` and the attribute with the matching name, for example `slack` when `type` is `SLACK`. (see [below for nested schema](#nestedatt--destination))
+- `event_types` (Set of String) Events that trigger a notification, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. Supported values: `BACKUP_JOB_FAILED`, `BACKUP_JOB_SUCCEEDED`, `RESTORE_JOB_SUCCEEDED`, `RESTORE_JOB_FAILED`, `BACKUP_POLICY_APPLIED`, `BACKUP_POLICY_UNAPPLIED`, `BACKUP_POLICY_CREATED`, `BACKUP_POLICY_UPDATED`, `BACKUP_POLICY_DELETED`, `BACKUP_VAULT_CREATED`, `BACKUP_VAULT_DELETED`, `CLOUD_ACCOUNT_CREATED`, `CLOUD_ACCOUNT_UPDATED`, `CLOUD_ACCOUNT_DELETED`, `CLOUD_ACCOUNT_DEACTIVATED`, `CLOUD_ACCOUNT_ACTIVATED`, `CLOUD_ACCOUNT_ACCESS_LOST`, `RANSOMWARE_DETECTED_IN_RESOURCE`, `RANSOMWARE_DETECTED_IN_SNAPSHOT`, `RANSOMWARE_INFECTION_REMEDIATED`, `RESOURCE_EXCLUDED_FROM_RANSOMWARE_DETECTION`, `RANSOMWARE_DETECTION_EXCLUSION_CANCELED`, `VIOLATIONS_DETECTED_ON_RESOURCES`, `HIGH_SEVERITY_VIOLATIONS_DETECTED_ON_RESOURCES`, `MEDIUM_SEVERITY_VIOLATIONS_DETECTED_ON_RESOURCES`, `LOW_SEVERITY_VIOLATIONS_DETECTED_ON_RESOURCES`, `VIOLATIONS_RESOLVED_ON_RESOURCES`, `ISSUE_MUTED_ON_RESOURCE`, `ISSUE_UNMUTED_ON_RESOURCE`, `AUDIT_LOG_CREATED`, `JOB_METRICS_REPORT_FAILED`, `SNAPSHOT_USER_PROTECTED`, `SNAPSHOT_USER_UNPROTECTED`, `CLASSIFICATION_JOB_FAILED`, `CREDITS_USAGE_THRESHOLD_75`, `CREDITS_USAGE_THRESHOLD_90`, `CREDITS_USAGE_THRESHOLD_95`, `CREDITS_MONTHLY_USAGE_80`, `CREDITS_MONTHLY_USAGE_90`, `CREDITS_MONTHLY_USAGE_100`, `MALWARE_DETECTED_IN_SNAPSHOT`, `DATA_ANOMALY_DETECTED_IN_SNAPSHOT`, `MALWARE_REMEDIATED`, `DATA_ANOMALY_REMEDIATED`, `MPA_REQUEST_PENDING_APPROVAL`, `MPA_REQUEST_APPROVED`, `MPA_REQUEST_DENIED`, `MPA_REQUEST_PARTIALLY_APPROVED`, `MPA_REQUEST_EXECUTED`, `MPA_REQUEST_EXPIRED`, `MPA_REQUEST_CANCELLED`, `GDSG_SLA_BREACHED`, `GDSG_SYSTEM_INACCESSIBLE`, `GDSG_WORKER_FAILURE`, `CLASSIFICATION_POLICY_CREATED`, `CLASSIFICATION_POLICY_UPDATED`, `CLASSIFICATION_POLICY_DELETED`, `CLASSIFICATION_POLICY_APPLIED`, `CLASSIFICATION_POLICY_UNAPPLIED`, `AI_DATA_RISK_DETECTED_IN_SNAPSHOT`, `DATA_EXPOSURE_RISK_DETECTED_IN_SNAPSHOT`, `AI_DATA_RISK_REMEDIATED`, `DATA_EXPOSURE_RISK_REMEDIATED`, `VULNERABLE_APPLICATION_DETECTED_IN_SNAPSHOT`, `VULNERABLE_APPLICATION_REMEDIATED`, `BACKUP_JOB_SKIPPED`, `BACKUP_JOB_PARTIAL`, `RESOURCE_BLOCKER_ADDED`, `CLASSIFICATION_JOB_SKIPPED`, `BACKUP_JOB_REJECTED`, `RESTORE_JOB_REJECTED`, `CLASSIFICATION_JOB_REJECTED`.
 - `name` (String) Display name of the notification policy.
 
 ### Optional
 
-- `enabled` (Boolean) Whether the notification policy sends notifications. Defaults to `true`.
-- `event` (Block Set) An event that triggers a notification. Set at least one `event` block, and set each event type only once. Per-event settings, such as filters, will be added to this block later. (see [below for nested schema](#nestedblock--event))
+- `enabled` (Boolean) Whether the notification policy is enabled. Defaults to `true`.
 
 ### Read-Only
 
@@ -123,28 +89,25 @@ resource "eon_notification_policy" "ransomware_webhook" {
 
 Required:
 
-- `type` (String) Destination type. Supported values: `SLACK`, `EMAIL`, `SNS`, `SPLUNK`, `WEBHOOK`, `SERVICE_NOW`, `DATADOG`.
+- `type` (String) Kind of destination. Supported values: `SLACK`, `EMAIL`, `SNS`, `SPLUNK`, `WEBHOOK`, `SERVICE_NOW`, `DATADOG`.
 
 Optional:
 
-- `datadog` (Attributes) Datadog destination. Required when `type` is `DATADOG`. (see [below for nested schema](#nestedatt--destination--datadog))
-- `email` (Attributes) Email destination. Required when `type` is `EMAIL`. (see [below for nested schema](#nestedatt--destination--email))
-- `service_now` (Attributes) ServiceNow destination. Required when `type` is `SERVICE_NOW`. (see [below for nested schema](#nestedatt--destination--service_now))
-- `slack` (Attributes) Slack destination. Required when `type` is `SLACK`. (see [below for nested schema](#nestedatt--destination--slack))
-- `sns` (Attributes) Amazon SNS destination. Required when `type` is `SNS`. (see [below for nested schema](#nestedatt--destination--sns))
-- `splunk` (Attributes) Splunk destination. Required when `type` is `SPLUNK`. (see [below for nested schema](#nestedatt--destination--splunk))
-- `webhook` (Attributes) Webhook destination. Required when `type` is `WEBHOOK`. (see [below for nested schema](#nestedatt--destination--webhook))
+- `datadog` (Attributes) Datadog settings. Required when `type` is `DATADOG`. (see [below for nested schema](#nestedatt--destination--datadog))
+- `email` (Attributes) Email settings. Required when `type` is `EMAIL`. (see [below for nested schema](#nestedatt--destination--email))
+- `service_now` (Attributes) ServiceNow settings. Required when `type` is `SERVICE_NOW`. (see [below for nested schema](#nestedatt--destination--service_now))
+- `slack` (Attributes) Slack settings. Required when `type` is `SLACK`. (see [below for nested schema](#nestedatt--destination--slack))
+- `sns` (Attributes) Amazon SNS settings. Required when `type` is `SNS`. (see [below for nested schema](#nestedatt--destination--sns))
+- `splunk` (Attributes) Splunk settings. Required when `type` is `SPLUNK`. (see [below for nested schema](#nestedatt--destination--splunk))
+- `webhook` (Attributes) Webhook settings. Required when `type` is `WEBHOOK`. (see [below for nested schema](#nestedatt--destination--webhook))
 
 <a id="nestedatt--destination--datadog"></a>
 ### Nested Schema for `destination.datadog`
 
 Required:
 
+- `api_key` (String, Sensitive) Datadog API key.
 - `site` (String) Datadog site, such as `datadoghq.com`, `us5.datadoghq.com` or `datadoghq.eu`.
-
-Optional:
-
-- `api_key` (String, Sensitive) Datadog API key. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. Required when the policy is created. If you omit it later, for example after an import, the stored value is kept.
 
 
 <a id="nestedatt--destination--email"></a>
@@ -152,7 +115,7 @@ Optional:
 
 Required:
 
-- `emails` (Set of String) Email addresses to send notifications to. Up to 15 addresses.
+- `emails` (Set of String) Email addresses to send notifications to.
 
 
 <a id="nestedatt--destination--service_now"></a>
@@ -160,13 +123,13 @@ Required:
 
 Required:
 
-- `auth_method` (String) How Eon authenticates to ServiceNow, and which credentials attribute is used. Supported values: `BASIC` (uses `basic`), `OAUTH_CLIENT_CREDENTIALS` (uses `oauth_client_credentials`).
-- `instance_url` (String) ServiceNow instance URL, such as `https://mycompany.service-now.com`. Changing it requires the credentials for `auth_method`.
+- `auth_method` (String) How Eon authenticates to ServiceNow. Supported values: `BASIC`, `OAUTH_CLIENT_CREDENTIALS`. `BASIC` requires `basic`; `OAUTH_CLIENT_CREDENTIALS` requires `oauth_client_credentials`.
+- `instance_url` (String) ServiceNow instance URL.
 
 Optional:
 
-- `basic` (Attributes) Username and password of a ServiceNow API user. Used only when `auth_method` is `BASIC`. Also required when `auth_method` or `instance_url` changes. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. Required when the policy is created. If you omit it later, for example after an import, the stored value is kept. (see [below for nested schema](#nestedatt--destination--service_now--basic))
-- `oauth_client_credentials` (Attributes) OAuth client credentials of a ServiceNow application that allows the client credentials grant. Used only when `auth_method` is `OAUTH_CLIENT_CREDENTIALS`. Also required when `auth_method` or `instance_url` changes. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. Required when the policy is created. If you omit it later, for example after an import, the stored value is kept. (see [below for nested schema](#nestedatt--destination--service_now--oauth_client_credentials))
+- `basic` (Attributes) ServiceNow API username and password. Set when `auth_method` is `BASIC`. (see [below for nested schema](#nestedatt--destination--service_now--basic))
+- `oauth_client_credentials` (Attributes) ServiceNow OAuth client credentials. Set when `auth_method` is `OAUTH_CLIENT_CREDENTIALS`. (see [below for nested schema](#nestedatt--destination--service_now--oauth_client_credentials))
 
 <a id="nestedatt--destination--service_now--basic"></a>
 ### Nested Schema for `destination.service_now.basic`
@@ -174,7 +137,7 @@ Optional:
 Required:
 
 - `password` (String, Sensitive) ServiceNow API password.
-- `username` (String, Sensitive) ServiceNow API username.
+- `username` (String) ServiceNow API username.
 
 
 <a id="nestedatt--destination--service_now--oauth_client_credentials"></a>
@@ -182,7 +145,7 @@ Required:
 
 Required:
 
-- `client_id` (String, Sensitive) ServiceNow OAuth client ID.
+- `client_id` (String) ServiceNow OAuth client ID.
 - `client_secret` (String, Sensitive) ServiceNow OAuth client secret.
 
 
@@ -192,11 +155,8 @@ Required:
 
 Required:
 
-- `channel` (String) ID of the Slack channel to send notifications to, such as `C0123456789`.
-
-Optional:
-
-- `token` (String, Sensitive) Slack bot user OAuth token. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. Required when the policy is created. If you omit it later, for example after an import, the stored value is kept.
+- `channel` (String) ID of the Slack channel to send notifications to.
+- `token` (String, Sensitive) Slack bot user OAuth token.
 
 
 <a id="nestedatt--destination--sns"></a>
@@ -212,11 +172,8 @@ Required:
 
 Required:
 
-- `url` (String) URL of the Splunk HTTP Event Collector (HEC) endpoint. Changing it requires `token`.
-
-Optional:
-
-- `token` (String, Sensitive) Splunk HEC token. Also required when `url` changes. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. Required when the policy is created. If you omit it later, for example after an import, the stored value is kept.
+- `token` (String, Sensitive) Splunk HEC token.
+- `url` (String) URL of the Splunk HTTP Event Collector (HEC) endpoint.
 
 
 <a id="nestedatt--destination--webhook"></a>
@@ -224,11 +181,11 @@ Optional:
 
 Required:
 
-- `url` (String) URL of the webhook endpoint. Changing it requires a `value` for every header.
+- `url` (String) URL of the webhook endpoint.
 
 Optional:
 
-- `headers` (Attributes List) Custom headers to send with each request, such as `Authorization`. The list replaces the stored headers: a header you leave out is removed. (see [below for nested schema](#nestedatt--destination--webhook--headers))
+- `headers` (Attributes List) Custom headers to send with each request, such as `Authorization`. Omit to send none. (see [below for nested schema](#nestedatt--destination--webhook--headers))
 
 <a id="nestedatt--destination--webhook--headers"></a>
 ### Nested Schema for `destination.webhook.headers`
@@ -236,20 +193,7 @@ Optional:
 Required:
 
 - `name` (String) Header name. Names are case-insensitive and must be unique.
-
-Optional:
-
-- `value` (String, Sensitive) Header value. The API never returns it, so the provider keeps the value from your configuration and does not detect changes made outside Terraform. Required for a new header and when `url` changes. Otherwise, omit it to keep the stored value of the header with this name.
-
-
-
-
-<a id="nestedblock--event"></a>
-### Nested Schema for `event`
-
-Required:
-
-- `type` (String) Event type, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. Eon adds new event types over time, so the provider doesn't restrict the values.
+- `value` (String, Sensitive) Header value.
 
 ## Import
 

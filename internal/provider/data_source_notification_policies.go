@@ -3,7 +3,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
 	"github.com/eon-io/terraform-provider-eon/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -29,16 +31,11 @@ type NotificationPolicyListItemModel struct {
 	Id          types.String                           `tfsdk:"id"`
 	Name        types.String                           `tfsdk:"name"`
 	Enabled     types.Bool                             `tfsdk:"enabled"`
-	Events      []NotificationPolicyListEventModel     `tfsdk:"events"`
+	EventTypes  types.Set                              `tfsdk:"event_types"`
 	Destination NotificationPolicyListDestinationModel `tfsdk:"destination"`
 }
 
-type NotificationPolicyListEventModel struct {
-	Type types.String `tfsdk:"type"`
-}
-
-// NotificationPolicyListDestinationModel holds the destination fields the API
-// returns. Credentials are write-only, so the data source has none of them.
+// NotificationPolicyListDestinationModel carries only what the API returns: credentials are never included.
 type NotificationPolicyListDestinationModel struct {
 	Type       types.String                           `tfsdk:"type"`
 	Slack      *NotificationPolicyListSlackModel      `tfsdk:"slack"`
@@ -77,95 +74,117 @@ func (d *NotificationPoliciesDataSource) Metadata(ctx context.Context, req datas
 }
 
 func (d *NotificationPoliciesDataSource) Schema(ctx context.Context, req datasource.SchemaRequest, resp *datasource.SchemaResponse) {
-	computedString := func(description string) schema.StringAttribute {
-		return schema.StringAttribute{MarkdownDescription: description, Computed: true}
-	}
-
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Retrieves a list of notification policies in the Eon project. Destination credentials are write-only in the Eon API, so they aren't returned.",
+		MarkdownDescription: "Retrieves a list of notification policies in the Eon project. Credentials such as tokens and header values are never returned.",
 		Attributes: map[string]schema.Attribute{
 			"policies": schema.ListNestedAttribute{
 				MarkdownDescription: "List of notification policies.",
 				Computed:            true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
-						"id":   computedString("Eon-assigned ID of the notification policy."),
-						"name": computedString("Display name of the notification policy."),
-						"enabled": schema.BoolAttribute{
-							MarkdownDescription: "Whether the notification policy sends notifications.",
+						"id": schema.StringAttribute{
+							MarkdownDescription: "Eon-assigned ID of the notification policy.",
 							Computed:            true,
 						},
-						"events": schema.SetNestedAttribute{
-							MarkdownDescription: "Events that trigger a notification.",
+						"name": schema.StringAttribute{
+							MarkdownDescription: "Display name of the notification policy.",
 							Computed:            true,
-							NestedObject: schema.NestedAttributeObject{
-								Attributes: map[string]schema.Attribute{
-									"type": computedString("Event type, such as `BACKUP_JOB_FAILED`."),
-								},
-							},
+						},
+						"enabled": schema.BoolAttribute{
+							MarkdownDescription: "Whether the notification policy is enabled.",
+							Computed:            true,
+						},
+						"event_types": schema.SetAttribute{
+							MarkdownDescription: "Events that trigger a notification.",
+							ElementType:         types.StringType,
+							Computed:            true,
 						},
 						"destination": schema.SingleNestedAttribute{
-							MarkdownDescription: "Where notifications are sent. Only the nested attribute that matches `type` is set.",
+							MarkdownDescription: "Where notifications are sent. The attribute matching `type` is set; the others are null.",
 							Computed:            true,
 							Attributes: map[string]schema.Attribute{
-								"type": computedString("Destination type. Possible values: " + backtickJoin(notificationPolicyDestinationTypes) + "."),
+								"type": schema.StringAttribute{
+									MarkdownDescription: "Kind of destination. Possible values: `" + strings.Join(notificationPolicyDestinationTypes(), "`, `") + "`.",
+									Computed:            true,
+								},
 								"slack": schema.SingleNestedAttribute{
-									MarkdownDescription: "Slack destination.",
+									MarkdownDescription: "Slack settings. Set when `type` is `SLACK`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
-										"channel": computedString("ID of the Slack channel."),
+										"channel": schema.StringAttribute{
+											MarkdownDescription: "ID of the Slack channel notifications are sent to.",
+											Computed:            true,
+										},
 									},
 								},
 								"email": schema.SingleNestedAttribute{
-									MarkdownDescription: "Email destination.",
+									MarkdownDescription: "Email settings. Set when `type` is `EMAIL`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
 										"emails": schema.SetAttribute{
 											MarkdownDescription: "Email addresses notifications are sent to.",
-											Computed:            true,
 											ElementType:         types.StringType,
+											Computed:            true,
 										},
 									},
 								},
 								"sns": schema.SingleNestedAttribute{
-									MarkdownDescription: "Amazon SNS destination.",
+									MarkdownDescription: "Amazon SNS settings. Set when `type` is `SNS`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
-										"topic_arn": computedString("ARN of the SNS topic."),
+										"topic_arn": schema.StringAttribute{
+											MarkdownDescription: "ARN of the SNS topic notifications are sent to.",
+											Computed:            true,
+										},
 									},
 								},
 								"splunk": schema.SingleNestedAttribute{
-									MarkdownDescription: "Splunk destination.",
+									MarkdownDescription: "Splunk settings. Set when `type` is `SPLUNK`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
-										"url": computedString("URL of the Splunk HTTP Event Collector (HEC) endpoint."),
+										"url": schema.StringAttribute{
+											MarkdownDescription: "URL of the Splunk HTTP Event Collector (HEC) endpoint.",
+											Computed:            true,
+										},
 									},
 								},
 								"webhook": schema.SingleNestedAttribute{
-									MarkdownDescription: "Webhook destination.",
+									MarkdownDescription: "Webhook settings. Set when `type` is `WEBHOOK`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
-										"url": computedString("URL of the webhook endpoint."),
-										"header_names": schema.ListAttribute{
-											MarkdownDescription: "Names of the custom headers sent with each request. Header values are write-only.",
+										"url": schema.StringAttribute{
+											MarkdownDescription: "URL of the webhook endpoint.",
 											Computed:            true,
+										},
+										"header_names": schema.ListAttribute{
+											MarkdownDescription: "Names of the custom headers sent with each request. Header values are never returned.",
 											ElementType:         types.StringType,
+											Computed:            true,
 										},
 									},
 								},
 								"service_now": schema.SingleNestedAttribute{
-									MarkdownDescription: "ServiceNow destination.",
+									MarkdownDescription: "ServiceNow settings. Set when `type` is `SERVICE_NOW`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
-										"instance_url": computedString("ServiceNow instance URL."),
-										"auth_method":  computedString("How Eon authenticates to ServiceNow. Possible values: `BASIC`, `OAUTH_CLIENT_CREDENTIALS`. Null when the stored credentials can't be read."),
+										"instance_url": schema.StringAttribute{
+											MarkdownDescription: "ServiceNow instance URL.",
+											Computed:            true,
+										},
+										"auth_method": schema.StringAttribute{
+											MarkdownDescription: "How Eon authenticates to ServiceNow. Possible values: `BASIC`, `OAUTH_CLIENT_CREDENTIALS`.",
+											Computed:            true,
+										},
 									},
 								},
 								"datadog": schema.SingleNestedAttribute{
-									MarkdownDescription: "Datadog destination.",
+									MarkdownDescription: "Datadog settings. Set when `type` is `DATADOG`.",
 									Computed:            true,
 									Attributes: map[string]schema.Attribute{
-										"site": computedString("Datadog site."),
+										"site": schema.StringAttribute{
+											MarkdownDescription: "Datadog site notifications are sent to.",
+											Computed:            true,
+										},
 									},
 								},
 							},
@@ -182,25 +201,29 @@ func (d *NotificationPoliciesDataSource) Configure(ctx context.Context, req data
 		return
 	}
 
-	eonClient, ok := req.ProviderData.(*client.EonClient)
+	c, ok := req.ProviderData.(*client.EonClient)
 	if !ok {
-		resp.Diagnostics.AddError("Unexpected Data Source Configure Type", fmt.Sprintf("Expected *client.EonClient, got: %T", req.ProviderData))
+		resp.Diagnostics.AddError(
+			"Unexpected Data Source Configure Type",
+			fmt.Sprintf("Expected *client.EonClient, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+		)
 		return
 	}
 
-	d.client = eonClient
+	d.client = c
 }
 
 func (d *NotificationPoliciesDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var data NotificationPoliciesDataSourceModel
+
 	policies, err := d.client.ListNotificationPolicies(ctx)
 	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list notification policies: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read notification policies: %s", err))
 		return
 	}
 
-	data := NotificationPoliciesDataSourceModel{Policies: make([]NotificationPolicyListItemModel, 0, len(policies))}
 	for i := range policies {
-		item, diags := notificationPolicyToListItem(ctx, &policies[i])
+		item, diags := notificationPolicyListItem(ctx, &policies[i])
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return
@@ -211,55 +234,62 @@ func (d *NotificationPoliciesDataSource) Read(ctx context.Context, req datasourc
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
-func notificationPolicyToListItem(ctx context.Context, policy *client.NotificationPolicy) (NotificationPolicyListItemModel, diag.Diagnostics) {
+func notificationPolicyListItem(ctx context.Context, policy *externalEonSdkAPI.NotificationPolicy) (NotificationPolicyListItemModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	events := make([]NotificationPolicyListEventModel, 0, len(policy.Events))
-	for _, event := range policy.Events {
-		events = append(events, NotificationPolicyListEventModel{Type: types.StringValue(event.Type)})
-	}
+	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEventTypes())
+	diags.Append(eventTypeDiags...)
 
-	api := policy.Destination
-	dest := NotificationPolicyListDestinationModel{Type: types.StringValue(api.Type)}
+	apiDestination := policy.GetDestination()
+	destination, destinationDiags := notificationPolicyListDestination(ctx, &apiDestination)
+	diags.Append(destinationDiags...)
 
-	if api.Slack != nil {
-		dest.Slack = &NotificationPolicyListSlackModel{Channel: types.StringValue(api.Slack.Channel)}
+	return NotificationPolicyListItemModel{
+		Id:          types.StringValue(policy.GetId()),
+		Name:        types.StringValue(policy.GetName()),
+		Enabled:     types.BoolValue(policy.GetEnabled()),
+		EventTypes:  eventTypes,
+		Destination: destination,
+	}, diags
+}
+
+func notificationPolicyListDestination(ctx context.Context, dest *externalEonSdkAPI.NotificationPolicyDestination) (NotificationPolicyListDestinationModel, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	out := NotificationPolicyListDestinationModel{Type: types.StringValue(string(dest.GetType()))}
+
+	if slack, ok := dest.GetSlackOk(); ok && slack != nil {
+		out.Slack = &NotificationPolicyListSlackModel{Channel: types.StringValue(slack.GetChannel())}
 	}
-	if api.Email != nil {
-		emails, d := types.SetValueFrom(ctx, types.StringType, api.Email.Emails)
+	if email, ok := dest.GetEmailOk(); ok && email != nil {
+		emails, d := types.SetValueFrom(ctx, types.StringType, email.GetEmails())
 		diags.Append(d...)
-		dest.Email = &NotificationPolicyEmailModel{Emails: emails}
+		out.Email = &NotificationPolicyEmailModel{Emails: emails}
 	}
-	if api.Sns != nil {
-		dest.Sns = &NotificationPolicySnsModel{TopicArn: types.StringValue(api.Sns.TopicArn)}
+	if sns, ok := dest.GetSnsOk(); ok && sns != nil {
+		out.Sns = &NotificationPolicySnsModel{TopicArn: types.StringValue(sns.GetTopicArn())}
 	}
-	if api.Splunk != nil {
-		dest.Splunk = &NotificationPolicyListSplunkModel{Url: types.StringValue(api.Splunk.Url)}
+	if splunk, ok := dest.GetSplunkOk(); ok && splunk != nil {
+		out.Splunk = &NotificationPolicyListSplunkModel{Url: types.StringValue(splunk.GetUrl())}
 	}
-	if api.Webhook != nil {
-		names := make([]string, 0, len(api.Webhook.Headers))
-		for _, h := range api.Webhook.Headers {
-			names = append(names, h.Name)
+	if webhook, ok := dest.GetWebhookOk(); ok && webhook != nil {
+		names := make([]string, 0, len(webhook.GetHeaders()))
+		for _, h := range webhook.GetHeaders() {
+			names = append(names, h.GetName())
 		}
 		headerNames, d := types.ListValueFrom(ctx, types.StringType, names)
 		diags.Append(d...)
-		dest.Webhook = &NotificationPolicyListWebhookModel{Url: types.StringValue(api.Webhook.Url), HeaderNames: headerNames}
+		out.Webhook = &NotificationPolicyListWebhookModel{Url: types.StringValue(webhook.GetUrl()), HeaderNames: headerNames}
 	}
-	if api.ServiceNow != nil {
-		dest.ServiceNow = &NotificationPolicyListServiceNowModel{
-			InstanceUrl: types.StringValue(api.ServiceNow.InstanceUrl),
-			AuthMethod:  types.StringPointerValue(api.ServiceNow.AuthMethod),
+	if serviceNow, ok := dest.GetServiceNowOk(); ok && serviceNow != nil {
+		authMethod := types.StringNull()
+		if serviceNow.HasAuthMethod() {
+			authMethod = types.StringValue(string(serviceNow.GetAuthMethod()))
 		}
+		out.ServiceNow = &NotificationPolicyListServiceNowModel{InstanceUrl: types.StringValue(serviceNow.GetInstanceUrl()), AuthMethod: authMethod}
 	}
-	if api.Datadog != nil {
-		dest.Datadog = &NotificationPolicyListDatadogModel{Site: types.StringValue(api.Datadog.Site)}
+	if datadog, ok := dest.GetDatadogOk(); ok && datadog != nil {
+		out.Datadog = &NotificationPolicyListDatadogModel{Site: types.StringValue(datadog.GetSite())}
 	}
 
-	return NotificationPolicyListItemModel{
-		Id:          types.StringValue(policy.Id),
-		Name:        types.StringValue(policy.Name),
-		Enabled:     types.BoolValue(policy.Enabled),
-		Events:      events,
-		Destination: dest,
-	}, diags
+	return out, diags
 }
