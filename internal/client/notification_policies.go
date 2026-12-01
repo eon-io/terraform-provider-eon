@@ -40,7 +40,14 @@ type NotificationPolicy struct {
 	Name        string                        `json:"name"`
 	Enabled     bool                          `json:"enabled"`
 	Destination NotificationPolicyDestination `json:"destination"`
-	EventTypes  []string                      `json:"eventTypes"`
+	Events      []NotificationPolicyEvent     `json:"events"`
+}
+
+// NotificationPolicyEvent is an event that triggers a notification. Each type
+// can appear only once in a policy. Per-event settings, such as filters, will be
+// added to this object later.
+type NotificationPolicyEvent struct {
+	Type string `json:"type"`
 }
 
 // NotificationPolicyDestination says where notifications are sent. Type selects
@@ -116,7 +123,7 @@ type NotificationPolicyRequest struct {
 	Name        string                        `json:"name"`
 	Enabled     *bool                         `json:"enabled,omitempty"`
 	Destination NotificationPolicyDestination `json:"destination"`
-	EventTypes  []string                      `json:"eventTypes"`
+	Events      []NotificationPolicyEvent     `json:"events"`
 }
 
 type notificationPolicyResponse struct {

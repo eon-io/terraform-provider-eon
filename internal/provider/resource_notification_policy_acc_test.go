@@ -119,6 +119,19 @@ func decodeFakeNotificationPolicyRequest(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
 		return nil, false
 	}
+	// Like the API gateway, reject a body without events or with a repeated event type.
+	if len(req.Events) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "events must have at least 1 item"})
+		return nil, false
+	}
+	seen := map[string]bool{}
+	for _, event := range req.Events {
+		if seen[event.Type] {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"message": "duplicate event type " + event.Type})
+			return nil, false
+		}
+		seen[event.Type] = true
+	}
 	return &req, true
 }
 
@@ -151,7 +164,7 @@ func fakeNotificationPolicyFromRequest(id string, req *client.NotificationPolicy
 		dest.ServiceNow = &client.NotificationPolicyDestinationServiceNow{InstanceUrl: dest.ServiceNow.InstanceUrl, AuthMethod: dest.ServiceNow.AuthMethod}
 	}
 
-	return &client.NotificationPolicy{Id: id, Name: req.Name, Enabled: enabled, Destination: dest, EventTypes: req.EventTypes}
+	return &client.NotificationPolicy{Id: id, Name: req.Name, Enabled: enabled, Destination: dest, Events: req.Events}
 }
 
 func TestAccNotificationPolicy(t *testing.T) {
@@ -166,7 +179,13 @@ func TestAccNotificationPolicy(t *testing.T) {
 		return server.providerConfig() + fmt.Sprintf(`
 resource "eon_notification_policy" "test" {
   name        = %q
-  event_types = ["BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"]
+
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
+  event {
+    type = "RESTORE_JOB_FAILED"
+  }
 
   destination = {
     type = "SLACK"
@@ -183,7 +202,10 @@ resource "eon_notification_policy" "test" {
 resource "eon_notification_policy" "test" {
   name        = "SOC webhook"
   enabled     = false
-  event_types = ["RANSOMWARE_DETECTED_IN_SNAPSHOT"]
+
+  event {
+    type = "RANSOMWARE_DETECTED_IN_SNAPSHOT"
+  }
 
   destination = {
     type = "WEBHOOK"
@@ -211,9 +233,9 @@ data "eon_notification_policies" "all" {
 					resource.TestCheckResourceAttrSet(resourceName, "id"),
 					resource.TestCheckResourceAttr(resourceName, "name", "SOC Slack alerts"),
 					resource.TestCheckResourceAttr(resourceName, "enabled", "true"),
-					resource.TestCheckResourceAttr(resourceName, "event_types.#", "2"),
-					resource.TestCheckTypeSetElemAttr(resourceName, "event_types.*", "BACKUP_JOB_FAILED"),
-					resource.TestCheckTypeSetElemAttr(resourceName, "event_types.*", "RESTORE_JOB_FAILED"),
+					resource.TestCheckResourceAttr(resourceName, "event.#", "2"),
+					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "event.*", map[string]string{"type": "BACKUP_JOB_FAILED"}),
+					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "event.*", map[string]string{"type": "RESTORE_JOB_FAILED"}),
 					resource.TestCheckResourceAttr(resourceName, "destination.type", "SLACK"),
 					resource.TestCheckResourceAttr(resourceName, "destination.slack.channel", "C0123456789"),
 					// The API doesn't return the token; the state keeps it from the configuration.
@@ -268,7 +290,8 @@ data "eon_notification_policies" "all" {
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.destination.webhook.url", "https://hooks.example.com/eon"),
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.destination.webhook.header_names.#", "2"),
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.destination.webhook.header_names.0", "Authorization"),
-					resource.TestCheckTypeSetElemAttr(dataSourceName, "policies.0.event_types.*", "RANSOMWARE_DETECTED_IN_SNAPSHOT"),
+					resource.TestCheckResourceAttr(dataSourceName, "policies.0.events.#", "1"),
+					resource.TestCheckTypeSetElemNestedAttrs(dataSourceName, "policies.0.events.*", map[string]string{"type": "RANSOMWARE_DETECTED_IN_SNAPSHOT"}),
 					func(s *terraform.State) error {
 						if got := s.RootModule().Resources[resourceName].Primary.ID; got != policyID {
 							return fmt.Errorf("policy was replaced: id %q, want %q", got, policyID)
@@ -315,7 +338,10 @@ func TestAccNotificationPolicy_ServiceNowAndDatadog(t *testing.T) {
 				Config: server.providerConfig() + `
 resource "eon_notification_policy" "test" {
   name        = "ServiceNow incidents"
-  event_types = ["BACKUP_JOB_FAILED"]
+
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
 
   destination = {
     type = "SERVICE_NOW"
@@ -348,7 +374,10 @@ resource "eon_notification_policy" "test" {
 				Config: server.providerConfig() + `
 resource "eon_notification_policy" "test" {
   name        = "Datadog events"
-  event_types = ["BACKUP_JOB_FAILED"]
+
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
 
   destination = {
     type = "DATADOG"
@@ -389,7 +418,10 @@ func TestAccNotificationPolicy_ValidateConfig(t *testing.T) {
 		return server.providerConfig() + fmt.Sprintf(`
 resource "eon_notification_policy" "test" {
   name        = "invalid"
-  event_types = ["BACKUP_JOB_FAILED"]
+
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
   destination = %s
 }
 `, destination)
@@ -398,6 +430,19 @@ resource "eon_notification_policy" "test" {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
+			{
+				Config: server.providerConfig() + `
+resource "eon_notification_policy" "test" {
+  name        = "no events"
+  destination = {
+    type  = "EMAIL"
+    email = { emails = ["soc@example.com"] }
+  }
+}
+`,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`At\s+least\s+one\s+event\s+block\s+is\s+required`),
+			},
 			{
 				Config:      config(`{ type = "SLACK" }`),
 				PlanOnly:    true,

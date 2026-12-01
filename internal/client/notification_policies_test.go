@@ -22,7 +22,7 @@ const notificationPolicyResponseBody = `{
 		"name": "SOC Slack alerts",
 		"enabled": true,
 		"destination": {"type": "SLACK", "slack": {"channel": "C0123456789"}},
-		"eventTypes": ["BACKUP_JOB_FAILED", "SOME_FUTURE_EVENT"]
+		"events": [{"type": "BACKUP_JOB_FAILED"}, {"type": "SOME_FUTURE_EVENT"}]
 	}
 }`
 
@@ -40,9 +40,9 @@ func slackRequest() NotificationPolicyRequest {
 	token := "xoxb-secret"
 	enabled := true
 	return NotificationPolicyRequest{
-		Name:       "SOC Slack alerts",
-		Enabled:    &enabled,
-		EventTypes: []string{"BACKUP_JOB_FAILED"},
+		Name:    "SOC Slack alerts",
+		Enabled: &enabled,
+		Events:  []NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
 		Destination: NotificationPolicyDestination{
 			Type:  NotificationPolicyDestinationTypeSlack,
 			Slack: &NotificationPolicyDestinationSlack{Channel: "C0123456789", Token: &token},
@@ -84,6 +84,8 @@ func TestCreateNotificationPolicy(t *testing.T) {
 				for _, other := range []string{"email", "sns", "splunk", "webhook", "serviceNow", "datadog"} {
 					assert.NotContains(t, dest, other)
 				}
+				assert.Equal(t, []any{map[string]any{"type": "BACKUP_JOB_FAILED"}}, sent["events"])
+				assert.NotContains(t, sent, "eventTypes")
 				assert.NotContains(t, sent, "eventFilters")
 
 				return jsonResponse(tt.statusCode, tt.body), nil
@@ -98,7 +100,7 @@ func TestCreateNotificationPolicy(t *testing.T) {
 			assert.Equal(t, "np-1", policy.Id)
 			assert.Equal(t, "C0123456789", policy.Destination.Slack.Channel)
 			assert.Nil(t, policy.Destination.Slack.Token)
-			assert.Equal(t, []string{"BACKUP_JOB_FAILED", "SOME_FUTURE_EVENT"}, policy.EventTypes)
+			assert.Equal(t, []NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}, {Type: "SOME_FUTURE_EVENT"}}, policy.Events)
 		})
 	}
 }
@@ -226,13 +228,13 @@ func TestListNotificationPoliciesPaginates(t *testing.T) {
 		switch r.URL.Query().Get("pageToken") {
 		case "":
 			return jsonResponse(http.StatusOK, `{
-				"notificationPolicies": [{"id": "np-1", "name": "a", "enabled": true, "destination": {"type": "SNS", "sns": {"topicArn": "arn"}}, "eventTypes": ["BACKUP_JOB_FAILED"]}],
+				"notificationPolicies": [{"id": "np-1", "name": "a", "enabled": true, "destination": {"type": "SNS", "sns": {"topicArn": "arn"}}, "events": [{"type": "BACKUP_JOB_FAILED"}]}],
 				"nextToken": "page-2",
 				"totalCount": 2
 			}`), nil
 		case "page-2":
 			return jsonResponse(http.StatusOK, `{
-				"notificationPolicies": [{"id": "np-2", "name": "b", "enabled": false, "destination": {"type": "EMAIL", "email": {"emails": ["soc@example.com"]}}, "eventTypes": ["RESTORE_JOB_FAILED"]}],
+				"notificationPolicies": [{"id": "np-2", "name": "b", "enabled": false, "destination": {"type": "EMAIL", "email": {"emails": ["soc@example.com"]}}, "events": [{"type": "RESTORE_JOB_FAILED"}]}],
 				"totalCount": 2
 			}`), nil
 		default:
@@ -255,8 +257,8 @@ func TestNotificationPolicyRequestOmitsUnsetCredentials(t *testing.T) {
 	t.Parallel()
 
 	req := NotificationPolicyRequest{
-		Name:       "webhook",
-		EventTypes: []string{"BACKUP_JOB_FAILED"},
+		Name:   "webhook",
+		Events: []NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
 		Destination: NotificationPolicyDestination{
 			Type: NotificationPolicyDestinationTypeWebhook,
 			Webhook: &NotificationPolicyDestinationWebhook{
@@ -270,7 +272,7 @@ func TestNotificationPolicyRequestOmitsUnsetCredentials(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{
 		"name": "webhook",
-		"eventTypes": ["BACKUP_JOB_FAILED"],
+		"events": [{"type": "BACKUP_JOB_FAILED"}],
 		"destination": {"type": "WEBHOOK", "webhook": {"url": "https://hooks.example.com", "headers": [{"name": "X-Keep"}]}}
 	}`, string(encoded))
 }

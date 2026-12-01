@@ -29,8 +29,12 @@ type NotificationPolicyListItemModel struct {
 	Id          types.String                           `tfsdk:"id"`
 	Name        types.String                           `tfsdk:"name"`
 	Enabled     types.Bool                             `tfsdk:"enabled"`
-	EventTypes  types.Set                              `tfsdk:"event_types"`
+	Events      []NotificationPolicyListEventModel     `tfsdk:"events"`
 	Destination NotificationPolicyListDestinationModel `tfsdk:"destination"`
+}
+
+type NotificationPolicyListEventModel struct {
+	Type types.String `tfsdk:"type"`
 }
 
 // NotificationPolicyListDestinationModel holds the destination fields the API
@@ -91,10 +95,14 @@ func (d *NotificationPoliciesDataSource) Schema(ctx context.Context, req datasou
 							MarkdownDescription: "Whether the notification policy sends notifications.",
 							Computed:            true,
 						},
-						"event_types": schema.SetAttribute{
+						"events": schema.SetNestedAttribute{
 							MarkdownDescription: "Events that trigger a notification.",
 							Computed:            true,
-							ElementType:         types.StringType,
+							NestedObject: schema.NestedAttributeObject{
+								Attributes: map[string]schema.Attribute{
+									"type": computedString("Event type, such as `BACKUP_JOB_FAILED`."),
+								},
+							},
 						},
 						"destination": schema.SingleNestedAttribute{
 							MarkdownDescription: "Where notifications are sent. Only the nested attribute that matches `type` is set.",
@@ -206,8 +214,10 @@ func (d *NotificationPoliciesDataSource) Read(ctx context.Context, req datasourc
 func notificationPolicyToListItem(ctx context.Context, policy *client.NotificationPolicy) (NotificationPolicyListItemModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	eventTypes, d := types.SetValueFrom(ctx, types.StringType, policy.EventTypes)
-	diags.Append(d...)
+	events := make([]NotificationPolicyListEventModel, 0, len(policy.Events))
+	for _, event := range policy.Events {
+		events = append(events, NotificationPolicyListEventModel{Type: types.StringValue(event.Type)})
+	}
 
 	api := policy.Destination
 	dest := NotificationPolicyListDestinationModel{Type: types.StringValue(api.Type)}
@@ -249,7 +259,7 @@ func notificationPolicyToListItem(ctx context.Context, policy *client.Notificati
 		Id:          types.StringValue(policy.Id),
 		Name:        types.StringValue(policy.Name),
 		Enabled:     types.BoolValue(policy.Enabled),
-		EventTypes:  eventTypes,
+		Events:      events,
 		Destination: dest,
 	}, diags
 }

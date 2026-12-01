@@ -35,8 +35,12 @@ type NotificationPolicyResourceModel struct {
 	Id          types.String                        `tfsdk:"id"`
 	Name        types.String                        `tfsdk:"name"`
 	Enabled     types.Bool                          `tfsdk:"enabled"`
-	EventTypes  types.Set                           `tfsdk:"event_types"`
+	Events      []NotificationPolicyEventModel      `tfsdk:"event"`
 	Destination *NotificationPolicyDestinationModel `tfsdk:"destination"`
+}
+
+type NotificationPolicyEventModel struct {
+	Type types.String `tfsdk:"type"`
 }
 
 type NotificationPolicyDestinationModel struct {
@@ -153,12 +157,6 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(true),
-			},
-			"event_types": schema.SetAttribute{
-				MarkdownDescription: "Events that trigger a notification, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. " +
-					"Eon adds new event types over time, so the provider doesn't restrict the values.",
-				Required:    true,
-				ElementType: types.StringType,
 			},
 			"destination": schema.SingleNestedAttribute{
 				MarkdownDescription: "Where notifications are sent. Set `type`, and set only the nested attribute that matches it.",
@@ -318,6 +316,21 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 				},
 			},
 		},
+		Blocks: map[string]schema.Block{
+			"event": schema.SetNestedBlock{
+				MarkdownDescription: "An event that triggers a notification. Set at least one `event` block, and set each event type only once. " +
+					"Per-event settings, such as filters, will be added to this block later.",
+				NestedObject: schema.NestedBlockObject{
+					Attributes: map[string]schema.Attribute{
+						"type": schema.StringAttribute{
+							MarkdownDescription: "Event type, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. " +
+								"Eon adds new event types over time, so the provider doesn't restrict the values.",
+							Required: true,
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -343,10 +356,48 @@ func (r *NotificationPolicyResource) Configure(ctx context.Context, req resource
 	r.client = eonClient
 }
 
+// validateNotificationPolicyEvents checks that the config has at least one event
+// block and that each event type appears only once, as the API requires.
+func validateNotificationPolicyEvents(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	eventPath := path.Root("event")
+
+	var events types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, eventPath, &events)...)
+	if resp.Diagnostics.HasError() || events.IsUnknown() {
+		return
+	}
+	if len(events.Elements()) == 0 {
+		resp.Diagnostics.AddAttributeError(eventPath, "Missing Event", "At least one event block is required.")
+		return
+	}
+
+	var models []NotificationPolicyEventModel
+	resp.Diagnostics.Append(events.ElementsAs(ctx, &models, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	seen := make(map[string]bool, len(models))
+	for _, event := range models {
+		if event.Type.IsNull() || event.Type.IsUnknown() {
+			continue
+		}
+		if seen[event.Type.ValueString()] {
+			resp.Diagnostics.AddAttributeError(eventPath, "Duplicate Event Type",
+				fmt.Sprintf("Event type %q is set in more than one event block. Set each event type only once.", event.Type.ValueString()))
+		}
+		seen[event.Type.ValueString()] = true
+	}
+}
+
 // ValidateConfig checks that the destination sets only the nested attribute that
 // matches its type, and that a ServiceNow destination sets only the credentials
 // that match its auth method. Unknown values are skipped; they're checked at apply.
 func (r *NotificationPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	validateNotificationPolicyEvents(ctx, req, resp)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	destPath := path.Root("destination")
 
 	var destType types.String
@@ -547,7 +598,10 @@ func notificationPolicyRequest(ctx context.Context, plan *NotificationPolicyReso
 		req.Enabled = &enabled
 	}
 
-	diags.Append(plan.EventTypes.ElementsAs(ctx, &req.EventTypes, false)...)
+	req.Events = make([]client.NotificationPolicyEvent, 0, len(plan.Events))
+	for _, event := range plan.Events {
+		req.Events = append(req.Events, client.NotificationPolicyEvent{Type: event.Type.ValueString()})
+	}
 
 	dest := plan.Destination
 	if dest == nil {
@@ -647,14 +701,16 @@ func notificationPolicyRequest(ctx context.Context, plan *NotificationPolicyReso
 func notificationPolicyToState(ctx context.Context, policy *client.NotificationPolicy, prior *NotificationPolicyResourceModel) (*NotificationPolicyResourceModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	eventTypes, d := types.SetValueFrom(ctx, types.StringType, policy.EventTypes)
-	diags.Append(d...)
+	events := make([]NotificationPolicyEventModel, 0, len(policy.Events))
+	for _, event := range policy.Events {
+		events = append(events, NotificationPolicyEventModel{Type: types.StringValue(event.Type)})
+	}
 
 	state := &NotificationPolicyResourceModel{
 		Id:          types.StringValue(policy.Id),
 		Name:        types.StringValue(policy.Name),
 		Enabled:     types.BoolValue(policy.Enabled),
-		EventTypes:  eventTypes,
+		Events:      events,
 		Destination: &NotificationPolicyDestinationModel{Type: types.StringValue(policy.Destination.Type)},
 	}
 

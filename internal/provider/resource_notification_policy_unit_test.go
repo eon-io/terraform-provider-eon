@@ -16,20 +16,21 @@ func TestNotificationPolicyResource_Unit(t *testing.T) {
 	assert.NotNil(t, NewNotificationPoliciesDataSource())
 }
 
-func stringSet(t *testing.T, values ...string) types.Set {
-	t.Helper()
-	set, diags := types.SetValueFrom(context.Background(), types.StringType, values)
-	require.False(t, diags.HasError(), "%v", diags)
-	return set
+func events(eventTypes ...string) []NotificationPolicyEventModel {
+	models := make([]NotificationPolicyEventModel, 0, len(eventTypes))
+	for _, eventType := range eventTypes {
+		models = append(models, NotificationPolicyEventModel{Type: types.StringValue(eventType)})
+	}
+	return models
 }
 
 func TestNotificationPolicyRequestSendsOnlySelectedDestination(t *testing.T) {
 	t.Parallel()
 
 	plan := &NotificationPolicyResourceModel{
-		Name:       types.StringValue("splunk"),
-		Enabled:    types.BoolValue(false),
-		EventTypes: stringSet(t, "BACKUP_JOB_FAILED"),
+		Name:    types.StringValue("splunk"),
+		Enabled: types.BoolValue(false),
+		Events:  events("BACKUP_JOB_FAILED"),
 		Destination: &NotificationPolicyDestinationModel{
 			Type:   types.StringValue("SPLUNK"),
 			Splunk: &NotificationPolicySplunkModel{Url: types.StringValue("https://splunk.example.com"), Token: types.StringValue("hec")},
@@ -43,7 +44,7 @@ func TestNotificationPolicyRequestSendsOnlySelectedDestination(t *testing.T) {
 	assert.Equal(t, "splunk", req.Name)
 	require.NotNil(t, req.Enabled)
 	assert.False(t, *req.Enabled)
-	assert.Equal(t, []string{"BACKUP_JOB_FAILED"}, req.EventTypes)
+	assert.Equal(t, []client.NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}}, req.Events)
 	assert.Equal(t, "SPLUNK", req.Destination.Type)
 	require.NotNil(t, req.Destination.Splunk)
 	assert.Equal(t, "hec", *req.Destination.Splunk.Token)
@@ -54,9 +55,9 @@ func TestNotificationPolicyRequestOmitsNullCredentials(t *testing.T) {
 	t.Parallel()
 
 	plan := &NotificationPolicyResourceModel{
-		Name:       types.StringValue("datadog"),
-		Enabled:    types.BoolValue(true),
-		EventTypes: stringSet(t, "BACKUP_JOB_FAILED"),
+		Name:    types.StringValue("datadog"),
+		Enabled: types.BoolValue(true),
+		Events:  events("BACKUP_JOB_FAILED"),
 		Destination: &NotificationPolicyDestinationModel{
 			Type:    types.StringValue("DATADOG"),
 			Datadog: &NotificationPolicyDatadogModel{Site: types.StringValue("datadoghq.com"), ApiKey: types.StringNull()},
@@ -74,7 +75,7 @@ func TestNotificationPolicyRequestMissingDestinationObject(t *testing.T) {
 
 	plan := &NotificationPolicyResourceModel{
 		Name:        types.StringValue("x"),
-		EventTypes:  stringSet(t, "BACKUP_JOB_FAILED"),
+		Events:      events("BACKUP_JOB_FAILED"),
 		Destination: &NotificationPolicyDestinationModel{Type: types.StringValue("SNS")},
 	}
 
@@ -90,7 +91,7 @@ func TestNotificationPolicyToStateKeepsCredentials(t *testing.T) {
 		Id:          "np-1",
 		Name:        "slack",
 		Enabled:     true,
-		EventTypes:  []string{"BACKUP_JOB_FAILED", "A_NEW_EVENT_TYPE"},
+		Events:      []client.NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}, {Type: "A_NEW_EVENT_TYPE"}},
 		Destination: client.NotificationPolicyDestination{Type: "SLACK", Slack: &client.NotificationPolicyDestinationSlack{Channel: "C2"}},
 	}
 	prior := &NotificationPolicyResourceModel{
@@ -105,7 +106,7 @@ func TestNotificationPolicyToStateKeepsCredentials(t *testing.T) {
 	assert.Equal(t, "np-1", state.Id.ValueString())
 	assert.Equal(t, "C2", state.Destination.Slack.Channel.ValueString(), "non-secret fields come from the API, so drift is detected")
 	assert.Equal(t, "xoxb", state.Destination.Slack.Token.ValueString(), "the token comes from prior state")
-	assert.Len(t, state.EventTypes.Elements(), 2, "unknown event types are kept")
+	assert.Equal(t, events("BACKUP_JOB_FAILED", "A_NEW_EVENT_TYPE"), state.Events, "unknown event types are kept")
 }
 
 func TestNotificationPolicyToStateAfterImport(t *testing.T) {
@@ -114,7 +115,7 @@ func TestNotificationPolicyToStateAfterImport(t *testing.T) {
 	policy := &client.NotificationPolicy{
 		Id:          "np-1",
 		Name:        "datadog",
-		EventTypes:  []string{"BACKUP_JOB_FAILED"},
+		Events:      []client.NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
 		Destination: client.NotificationPolicyDestination{Type: "DATADOG", Datadog: &client.NotificationPolicyDestinationDatadog{Site: "datadoghq.com"}},
 	}
 
@@ -132,7 +133,7 @@ func TestNotificationPolicyToStateDropsCredentialsOfOtherType(t *testing.T) {
 	// The destination was changed to email outside Terraform.
 	policy := &client.NotificationPolicy{
 		Id:          "np-1",
-		EventTypes:  []string{"BACKUP_JOB_FAILED"},
+		Events:      []client.NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
 		Destination: client.NotificationPolicyDestination{Type: "EMAIL", Email: &client.NotificationPolicyDestinationEmail{Emails: []string{"a@example.com"}}},
 	}
 	prior := &NotificationPolicyResourceModel{
@@ -231,9 +232,9 @@ func TestNotificationPolicyToListItem(t *testing.T) {
 
 	oauth := "OAUTH_CLIENT_CREDENTIALS"
 	item, diags := notificationPolicyToListItem(context.Background(), &client.NotificationPolicy{
-		Id:         "np-1",
-		Name:       "sn",
-		EventTypes: []string{"BACKUP_JOB_FAILED"},
+		Id:     "np-1",
+		Name:   "sn",
+		Events: []client.NotificationPolicyEvent{{Type: "BACKUP_JOB_FAILED"}},
 		Destination: client.NotificationPolicyDestination{
 			Type:       "SERVICE_NOW",
 			ServiceNow: &client.NotificationPolicyDestinationServiceNow{InstanceUrl: "https://x.service-now.com", AuthMethod: &oauth},
@@ -241,6 +242,7 @@ func TestNotificationPolicyToListItem(t *testing.T) {
 	})
 	require.False(t, diags.HasError(), "%v", diags)
 	assert.Equal(t, "np-1", item.Id.ValueString())
+	assert.Equal(t, []NotificationPolicyListEventModel{{Type: types.StringValue("BACKUP_JOB_FAILED")}}, item.Events)
 	require.NotNil(t, item.Destination.ServiceNow)
 	assert.Equal(t, "OAUTH_CLIENT_CREDENTIALS", item.Destination.ServiceNow.AuthMethod.ValueString())
 	assert.Nil(t, item.Destination.Webhook)
