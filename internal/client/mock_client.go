@@ -28,6 +28,7 @@ type MockEonClient struct {
 	InventoryResources    map[string]*externalEonSdkAPI.InventoryResource
 	ResourceSnapshots     map[string][]externalEonSdkAPI.Snapshot
 	FindingExclusions     map[string]*externalEonSdkAPI.FindingExclusion
+	NotificationPolicies  map[string]*externalEonSdkAPI.NotificationPolicy
 	S3Buckets             map[string][]externalEonSdkAPI.S3Bucket
 	AwsInstanceTypes      map[string]*externalEonSdkAPI.ListInstanceTypesResponse
 	AwsSecurityGroups     map[string]*externalEonSdkAPI.RestoreSecurityGroups
@@ -77,6 +78,12 @@ type MockEonClient struct {
 	ShouldFailFindingExclusionUpdate bool
 	ShouldFailFindingExclusionDelete bool
 	ShouldFailFindingExclusionList   bool
+	// Notification policy behavior
+	ShouldFailNotificationPolicyCreate bool
+	ShouldFailNotificationPolicyRead   bool
+	ShouldFailNotificationPolicyUpdate bool
+	ShouldFailNotificationPolicyDelete bool
+	ShouldFailNotificationPolicyList   bool
 
 	// Call tracking
 	CreateCalls                     int
@@ -115,6 +122,11 @@ type MockEonClient struct {
 	FindingExclusionUpdateCalls     int
 	FindingExclusionDeleteCalls     int
 	FindingExclusionListCalls       int
+	NotificationPolicyCreateCalls   int
+	NotificationPolicyReadCalls     int
+	NotificationPolicyUpdateCalls   int
+	NotificationPolicyDeleteCalls   int
+	NotificationPolicyListCalls     int
 
 	// Mock configuration
 	ProjectID string
@@ -135,6 +147,7 @@ func NewMockEonClient() *MockEonClient {
 		InventoryResources:    make(map[string]*externalEonSdkAPI.InventoryResource),
 		ResourceSnapshots:     make(map[string][]externalEonSdkAPI.Snapshot),
 		FindingExclusions:     make(map[string]*externalEonSdkAPI.FindingExclusion),
+		NotificationPolicies:  make(map[string]*externalEonSdkAPI.NotificationPolicy),
 		S3Buckets:             make(map[string][]externalEonSdkAPI.S3Bucket),
 		AwsInstanceTypes:      make(map[string]*externalEonSdkAPI.ListInstanceTypesResponse),
 		AwsSecurityGroups:     make(map[string]*externalEonSdkAPI.RestoreSecurityGroups),
@@ -285,6 +298,7 @@ func (m *MockEonClient) Reset() {
 	m.InventoryResources = make(map[string]*externalEonSdkAPI.InventoryResource)
 	m.ResourceSnapshots = make(map[string][]externalEonSdkAPI.Snapshot)
 	m.FindingExclusions = make(map[string]*externalEonSdkAPI.FindingExclusion)
+	m.NotificationPolicies = make(map[string]*externalEonSdkAPI.NotificationPolicy)
 	m.CreateCalls = 0
 	m.ReadCalls = 0
 	m.UpdateCalls = 0
@@ -315,6 +329,11 @@ func (m *MockEonClient) Reset() {
 	m.FindingExclusionUpdateCalls = 0
 	m.FindingExclusionDeleteCalls = 0
 	m.FindingExclusionListCalls = 0
+	m.NotificationPolicyCreateCalls = 0
+	m.NotificationPolicyReadCalls = 0
+	m.NotificationPolicyUpdateCalls = 0
+	m.NotificationPolicyDeleteCalls = 0
+	m.NotificationPolicyListCalls = 0
 	m.ShouldFailCreate = false
 	m.ShouldFailRead = false
 	m.ShouldFailUpdate = false
@@ -345,6 +364,11 @@ func (m *MockEonClient) Reset() {
 	m.ShouldFailFindingExclusionUpdate = false
 	m.ShouldFailFindingExclusionDelete = false
 	m.ShouldFailFindingExclusionList = false
+	m.ShouldFailNotificationPolicyCreate = false
+	m.ShouldFailNotificationPolicyRead = false
+	m.ShouldFailNotificationPolicyUpdate = false
+	m.ShouldFailNotificationPolicyDelete = false
+	m.ShouldFailNotificationPolicyList = false
 }
 
 // AddMockPolicy adds a pre-defined mock policy for testing
@@ -982,6 +1006,98 @@ func (m *MockEonClient) AddMockFindingExclusion(exclusion *externalEonSdkAPI.Fin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.FindingExclusions[exclusion.Id] = exclusion
+}
+
+// CreateNotificationPolicy mocks creating a notification policy.
+func (m *MockEonClient) CreateNotificationPolicy(ctx context.Context, req externalEonSdkAPI.CreateNotificationPolicyRequest) (*externalEonSdkAPI.NotificationPolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.NotificationPolicyCreateCalls++
+	if m.ShouldFailNotificationPolicyCreate {
+		return nil, fmt.Errorf("mock create notification policy error")
+	}
+
+	id := fmt.Sprintf("mock-np-%d", m.NotificationPolicyCreateCalls)
+	policy := externalEonSdkAPI.NewNotificationPolicy(id, req.GetName(), req.GetEnabled(), req.Destination, req.GetEventTypes())
+	m.NotificationPolicies[id] = policy
+	return policy, nil
+}
+
+// GetNotificationPolicy mocks getting a notification policy.
+func (m *MockEonClient) GetNotificationPolicy(ctx context.Context, policyId string) (*externalEonSdkAPI.NotificationPolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.NotificationPolicyReadCalls++
+	if m.ShouldFailNotificationPolicyRead {
+		return nil, fmt.Errorf("mock read notification policy error")
+	}
+	policy, exists := m.NotificationPolicies[policyId]
+	if !exists {
+		return nil, fmt.Errorf("notification policy not found: %s", policyId)
+	}
+	return policy, nil
+}
+
+// UpdateNotificationPolicy mocks updating a notification policy.
+func (m *MockEonClient) UpdateNotificationPolicy(ctx context.Context, policyId string, req externalEonSdkAPI.UpdateNotificationPolicyRequest) (*externalEonSdkAPI.NotificationPolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.NotificationPolicyUpdateCalls++
+	if m.ShouldFailNotificationPolicyUpdate {
+		return nil, fmt.Errorf("mock update notification policy error")
+	}
+	policy, exists := m.NotificationPolicies[policyId]
+	if !exists {
+		return nil, fmt.Errorf("notification policy not found: %s", policyId)
+	}
+	policy.SetName(req.GetName())
+	policy.SetEnabled(req.GetEnabled())
+	policy.Destination = req.Destination
+	policy.SetEventTypes(req.GetEventTypes())
+	return policy, nil
+}
+
+// DeleteNotificationPolicy mocks deleting a notification policy.
+func (m *MockEonClient) DeleteNotificationPolicy(ctx context.Context, policyId string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.NotificationPolicyDeleteCalls++
+	if m.ShouldFailNotificationPolicyDelete {
+		return fmt.Errorf("mock delete notification policy error")
+	}
+	if _, exists := m.NotificationPolicies[policyId]; !exists {
+		return fmt.Errorf("notification policy not found: %s", policyId)
+	}
+	delete(m.NotificationPolicies, policyId)
+	return nil
+}
+
+// ListNotificationPolicies mocks listing notification policies.
+func (m *MockEonClient) ListNotificationPolicies(ctx context.Context) ([]externalEonSdkAPI.NotificationPolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.NotificationPolicyListCalls++
+	if m.ShouldFailNotificationPolicyList {
+		return nil, fmt.Errorf("mock list notification policies error")
+	}
+	out := make([]externalEonSdkAPI.NotificationPolicy, 0, len(m.NotificationPolicies))
+	for _, policy := range m.NotificationPolicies {
+		out = append(out, *policy)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
+	return out, nil
+}
+
+// AddMockNotificationPolicy adds a pre-defined mock notification policy.
+func (m *MockEonClient) AddMockNotificationPolicy(policy *externalEonSdkAPI.NotificationPolicy) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.NotificationPolicies[policy.Id] = policy
 }
 
 // ListS3Buckets mocks listing the S3 buckets available in a restore account.
