@@ -13,6 +13,16 @@ Manages a notification policy: sends a notification to a destination, such as Sl
 ## Example Usage
 
 ```terraform
+variable "slack_bot_token" {
+  type      = string
+  sensitive = true
+}
+
+variable "webhook_token" {
+  type      = string
+  sensitive = true
+}
+
 # Post failed backup and restore jobs to a Slack channel
 resource "eon_notification_policy" "slack_failures" {
   name        = "Job failures to Slack"
