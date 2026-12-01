@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +89,10 @@ type fakeEonServer struct {
 	sourceMetricsConfigs map[string]*externalEonSdkAPI.SourceAccountMetricsConfig
 	actionApprovalRules  map[string]*externalEonSdkAPI.ActionApprovalRule
 	findingExclusions    map[string]*externalEonSdkAPI.FindingExclusion
+	notificationPolicies map[string]*externalEonSdkAPI.NotificationPolicy
+	// notifPolicyDests keeps each destination as received, credentials included; notificationPolicies holds the
+	// scrubbed copy the API returns.
+	notifPolicyDests     map[string]*externalEonSdkAPI.NotificationPolicyDestination
 	restoreJobs          map[string]*externalEonSdkAPI.RestoreJob
 	s3Buckets            map[string][]externalEonSdkAPI.S3Bucket
 	awsInstanceTypes     map[string]*externalEonSdkAPI.ListInstanceTypesResponse
@@ -114,6 +119,8 @@ func newFakeEonServer(t *testing.T) *fakeEonServer {
 		sourceMetricsConfigs: make(map[string]*externalEonSdkAPI.SourceAccountMetricsConfig),
 		actionApprovalRules:  make(map[string]*externalEonSdkAPI.ActionApprovalRule),
 		findingExclusions:    make(map[string]*externalEonSdkAPI.FindingExclusion),
+		notificationPolicies: make(map[string]*externalEonSdkAPI.NotificationPolicy),
+		notifPolicyDests:     make(map[string]*externalEonSdkAPI.NotificationPolicyDestination),
 		restoreJobs:          make(map[string]*externalEonSdkAPI.RestoreJob),
 		s3Buckets:            make(map[string][]externalEonSdkAPI.S3Bucket),
 		awsInstanceTypes:     make(map[string]*externalEonSdkAPI.ListInstanceTypesResponse),
@@ -225,6 +232,21 @@ func (f *fakeEonServer) DeleteFindingExclusion(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.findingExclusions, id)
+}
+
+func (f *fakeEonServer) DeleteNotificationPolicy(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.notificationPolicies, id)
+	delete(f.notifPolicyDests, id)
+}
+
+// NotificationPolicyDestination returns the destination as last sent to the API, credentials included.
+func (f *fakeEonServer) NotificationPolicyDestination(id string) (*externalEonSdkAPI.NotificationPolicyDestination, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dest, ok := f.notifPolicyDests[id]
+	return dest, ok
 }
 
 func (f *fakeEonServer) RemoveHold(snapshotID string) {
@@ -482,6 +504,33 @@ func (f *fakeEonServer) handle(w http.ResponseWriter, r *http.Request) {
 			f.handleUpdateFindingExclusion(w, r, id)
 		case http.MethodDelete:
 			f.handleDeleteFindingExclusion(w, id)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+		return
+	}
+
+	notificationPoliciesPrefix := fmt.Sprintf("/v1/projects/%s/notification-policies", f.projectID)
+	switch {
+	case r.Method == http.MethodPost && path == notificationPoliciesPrefix:
+		f.handleCreateNotificationPolicy(w, r)
+		return
+	case r.Method == http.MethodPost && path == notificationPoliciesPrefix+"/list":
+		f.handleListNotificationPolicies(w, r)
+		return
+	case strings.HasPrefix(path, notificationPoliciesPrefix+"/"):
+		id := strings.TrimPrefix(path, notificationPoliciesPrefix+"/")
+		if id == "" || strings.Contains(id, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			f.handleGetNotificationPolicy(w, id)
+		case http.MethodPut:
+			f.handleUpdateNotificationPolicy(w, r, id)
+		case http.MethodDelete:
+			f.handleDeleteNotificationPolicy(w, id)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
@@ -1315,6 +1364,162 @@ func (f *fakeEonServer) handleListFindingExclusions(w http.ResponseWriter, r *ht
 		items = append(items, *exclusion)
 	}
 	writeJSON(w, http.StatusOK, externalEonSdkAPI.NewListFindingExclusionsResponse(items, int32(len(items))))
+}
+
+// scrubNotificationPolicyDestination returns what the API gives back for a destination: everything except
+// credentials. It also reports the first credential the API requires but the request left out.
+func scrubNotificationPolicyDestination(dest *externalEonSdkAPI.NotificationPolicyDestination) (*externalEonSdkAPI.NotificationPolicyDestination, string) {
+	out := externalEonSdkAPI.NewNotificationPolicyDestination(dest.GetType())
+	switch dest.GetType() {
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK:
+		slack := dest.GetSlack()
+		if slack.GetToken() == "" {
+			return nil, "slack.token is required"
+		}
+		out.SetSlack(*externalEonSdkAPI.NewNotificationPolicyDestinationSlack(slack.GetChannel()))
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_EMAIL:
+		email := dest.GetEmail()
+		out.SetEmail(*externalEonSdkAPI.NewNotificationPolicyDestinationEmail(email.GetEmails()))
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SNS:
+		sns := dest.GetSns()
+		out.SetSns(*externalEonSdkAPI.NewNotificationPolicyDestinationSns(sns.GetTopicArn()))
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SPLUNK:
+		splunk := dest.GetSplunk()
+		if splunk.GetToken() == "" {
+			return nil, "splunk.token is required"
+		}
+		out.SetSplunk(*externalEonSdkAPI.NewNotificationPolicyDestinationSplunk(splunk.GetUrl()))
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_WEBHOOK:
+		webhook := dest.GetWebhook()
+		scrubbed := externalEonSdkAPI.NewNotificationPolicyDestinationWebhook(webhook.GetUrl())
+		var headers []externalEonSdkAPI.NotificationPolicyWebhookHeader
+		for _, h := range webhook.GetHeaders() {
+			if h.GetValue() == "" {
+				return nil, "webhook header " + h.GetName() + " requires a value"
+			}
+			headers = append(headers, *externalEonSdkAPI.NewNotificationPolicyWebhookHeader(h.GetName()))
+		}
+		if len(headers) > 0 {
+			scrubbed.SetHeaders(headers)
+		}
+		out.SetWebhook(*scrubbed)
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SERVICE_NOW:
+		serviceNow := dest.GetServiceNow()
+		scrubbed := externalEonSdkAPI.NewNotificationPolicyDestinationServiceNow(serviceNow.GetInstanceUrl())
+		switch serviceNow.GetAuthMethod() {
+		case externalEonSdkAPI.NOTIFICATION_POLICY_SERVICE_NOW_AUTH_METHOD_BASIC:
+			if !serviceNow.HasBasic() {
+				return nil, "serviceNow.basic is required"
+			}
+		case externalEonSdkAPI.NOTIFICATION_POLICY_SERVICE_NOW_AUTH_METHOD_OAUTH_CLIENT_CREDENTIALS:
+			if !serviceNow.HasOauthClientCredentials() {
+				return nil, "serviceNow.oauthClientCredentials is required"
+			}
+		}
+		scrubbed.SetAuthMethod(serviceNow.GetAuthMethod())
+		out.SetServiceNow(*scrubbed)
+	case externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_DATADOG:
+		datadog := dest.GetDatadog()
+		if datadog.GetApiKey() == "" {
+			return nil, "datadog.apiKey is required"
+		}
+		out.SetDatadog(*externalEonSdkAPI.NewNotificationPolicyDestinationDatadog(datadog.GetSite()))
+	}
+	return out, ""
+}
+
+func (f *fakeEonServer) handleCreateNotificationPolicy(w http.ResponseWriter, r *http.Request) {
+	var req externalEonSdkAPI.CreateNotificationPolicyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	destination := req.GetDestination()
+	scrubbed, problem := scrubNotificationPolicyDestination(&destination)
+	if problem != "" {
+		http.Error(w, fmt.Sprintf(`{"message":%q}`, problem), http.StatusBadRequest)
+		return
+	}
+
+	f.mu.Lock()
+	id := fmt.Sprintf("np-%d", f.nextID)
+	f.nextID++
+	policy := externalEonSdkAPI.NewNotificationPolicy(id, req.GetName(), req.GetEnabled(), *externalEonSdkAPI.NewNullableNotificationPolicyDestination(scrubbed), req.GetEventTypes())
+	f.notificationPolicies[id] = policy
+	f.notifPolicyDests[id] = &destination
+	f.mu.Unlock()
+
+	writeJSON(w, http.StatusCreated, externalEonSdkAPI.NewCreateNotificationPolicyResponse(*externalEonSdkAPI.NewNullableNotificationPolicy(policy)))
+}
+
+func (f *fakeEonServer) handleGetNotificationPolicy(w http.ResponseWriter, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	policy, ok := f.notificationPolicies[id]
+	if !ok {
+		http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, externalEonSdkAPI.NewGetNotificationPolicyResponse(*externalEonSdkAPI.NewNullableNotificationPolicy(policy)))
+}
+
+func (f *fakeEonServer) handleUpdateNotificationPolicy(w http.ResponseWriter, r *http.Request, id string) {
+	var req externalEonSdkAPI.UpdateNotificationPolicyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	destination := req.GetDestination()
+	scrubbed, problem := scrubNotificationPolicyDestination(&destination)
+	if problem != "" {
+		http.Error(w, fmt.Sprintf(`{"message":%q}`, problem), http.StatusBadRequest)
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	policy, ok := f.notificationPolicies[id]
+	if !ok {
+		http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+		return
+	}
+
+	policy.SetName(req.GetName())
+	policy.SetEnabled(req.GetEnabled())
+	policy.SetDestination(*scrubbed)
+	policy.SetEventTypes(req.GetEventTypes())
+	f.notifPolicyDests[id] = &destination
+
+	resp := externalEonSdkAPI.NewUpdateNotificationPolicyResponse()
+	resp.SetNotificationPolicy(*policy)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (f *fakeEonServer) handleDeleteNotificationPolicy(w http.ResponseWriter, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.notificationPolicies[id]; !ok {
+		http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+		return
+	}
+	delete(f.notificationPolicies, id)
+	delete(f.notifPolicyDests, id)
+	writeJSON(w, http.StatusOK, externalEonSdkAPI.NewDeleteNotificationPolicyResponse())
+}
+
+func (f *fakeEonServer) handleListNotificationPolicies(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	items := make([]externalEonSdkAPI.NotificationPolicy, 0, len(f.notificationPolicies))
+	for _, policy := range f.notificationPolicies {
+		items = append(items, *policy)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Id < items[j].Id })
+	resp := externalEonSdkAPI.NewListNotificationPoliciesResponse(items)
+	resp.SetTotalCount(int32(len(items)))
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // MutateBackupPolicy edits a stored policy behind Terraform's back so tests can exercise drift.

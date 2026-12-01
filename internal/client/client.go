@@ -2930,3 +2930,155 @@ func (c *EonClient) ListFindingExclusions(ctx context.Context) ([]externalEonSdk
 	}
 	return all, nil
 }
+
+// CreateNotificationPolicy creates a new notification policy.
+func (c *EonClient) CreateNotificationPolicy(ctx context.Context, req externalEonSdkAPI.CreateNotificationPolicyRequest) (*externalEonSdkAPI.NotificationPolicy, error) {
+	if err := c.tokenRefresher.EnsureValidToken(); err != nil {
+		return nil, fmt.Errorf("failed to ensure valid token: %w", err)
+	}
+
+	resp, httpResp, err := c.client.NotificationPoliciesAPI.CreateNotificationPolicy(ctx, c.projectID).CreateNotificationPolicyRequest(req).Execute()
+	if apiErr := c.handleAPIError(err, httpResp, "failed to create notification policy"); apiErr != nil {
+		return nil, apiErr
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+
+	if httpResp.StatusCode != http.StatusOK && httpResp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(httpResp.Body)
+		return nil, fmt.Errorf("API error %d: %s", httpResp.StatusCode, string(body))
+	}
+
+	policy, ok := resp.GetNotificationPolicyOk()
+	if !ok || policy == nil {
+		return nil, fmt.Errorf("API returned empty notification policy")
+	}
+	return policy, nil
+}
+
+// GetNotificationPolicy retrieves a notification policy by ID.
+func (c *EonClient) GetNotificationPolicy(ctx context.Context, policyId string) (*externalEonSdkAPI.NotificationPolicy, error) {
+	if err := c.tokenRefresher.EnsureValidToken(); err != nil {
+		return nil, fmt.Errorf("failed to ensure valid token: %w", err)
+	}
+
+	resp, httpResp, err := c.client.NotificationPoliciesAPI.GetNotificationPolicy(ctx, c.projectID, policyId).Execute()
+	if apiErr := c.handleAPIError(err, httpResp, "failed to get notification policy"); apiErr != nil {
+		return nil, apiErr
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+
+	if httpResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(httpResp.Body)
+		return nil, fmt.Errorf("API error %d: %s", httpResp.StatusCode, string(body))
+	}
+
+	policy, ok := resp.GetNotificationPolicyOk()
+	if !ok || policy == nil {
+		return nil, &APIError{StatusCode: http.StatusNotFound, Message: "notification policy not found"}
+	}
+	return policy, nil
+}
+
+// UpdateNotificationPolicy updates an existing notification policy.
+func (c *EonClient) UpdateNotificationPolicy(ctx context.Context, policyId string, req externalEonSdkAPI.UpdateNotificationPolicyRequest) (*externalEonSdkAPI.NotificationPolicy, error) {
+	if err := c.tokenRefresher.EnsureValidToken(); err != nil {
+		return nil, fmt.Errorf("failed to ensure valid token: %w", err)
+	}
+
+	resp, httpResp, err := c.client.NotificationPoliciesAPI.UpdateNotificationPolicy(ctx, c.projectID, policyId).UpdateNotificationPolicyRequest(req).Execute()
+	if apiErr := c.handleAPIError(err, httpResp, "failed to update notification policy"); apiErr != nil {
+		return nil, apiErr
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+
+	if httpResp.StatusCode == http.StatusCreated {
+		mpaReq := resp.GetActionApprovalRequest()
+		return nil, mpaRequiredError("failed to update notification policy", mpaReq.GetId())
+	}
+	if httpResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(httpResp.Body)
+		return nil, fmt.Errorf("API error %d: %s", httpResp.StatusCode, string(body))
+	}
+
+	policy, ok := resp.GetNotificationPolicyOk()
+	if !ok || policy == nil {
+		return nil, fmt.Errorf("API returned empty notification policy")
+	}
+	return policy, nil
+}
+
+// DeleteNotificationPolicy deletes a notification policy.
+func (c *EonClient) DeleteNotificationPolicy(ctx context.Context, policyId string) error {
+	if err := c.tokenRefresher.EnsureValidToken(); err != nil {
+		return fmt.Errorf("failed to ensure valid token: %w", err)
+	}
+
+	resp, httpResp, err := c.client.NotificationPoliciesAPI.DeleteNotificationPolicy(ctx, c.projectID, policyId).Execute()
+	if apiErr := c.handleAPIError(err, httpResp, "failed to delete notification policy"); apiErr != nil {
+		return apiErr
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+
+	if httpResp.StatusCode == http.StatusCreated {
+		mpaReq := resp.GetActionApprovalRequest()
+		return mpaRequiredError("failed to delete notification policy", mpaReq.GetId())
+	}
+	if httpResp.StatusCode != http.StatusOK && httpResp.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(httpResp.Body)
+		return fmt.Errorf("API error %d: %s", httpResp.StatusCode, string(body))
+	}
+
+	return nil
+}
+
+// ListNotificationPolicies retrieves all notification policies for the project.
+func (c *EonClient) ListNotificationPolicies(ctx context.Context) ([]externalEonSdkAPI.NotificationPolicy, error) {
+	if err := c.tokenRefresher.EnsureValidToken(); err != nil {
+		return nil, fmt.Errorf("failed to ensure valid token: %w", err)
+	}
+
+	var all []externalEonSdkAPI.NotificationPolicy
+	var pageToken string
+
+	for {
+		req := c.client.NotificationPoliciesAPI.ListNotificationPolicies(ctx, c.projectID).
+			Body(map[string]interface{}{}).
+			PageSize(100)
+		if pageToken != "" {
+			req = req.PageToken(pageToken)
+		}
+
+		resp, httpResp, err := req.Execute()
+		if apiErr := c.handleAPIError(err, httpResp, "failed to list notification policies"); apiErr != nil {
+			if httpResp != nil {
+				_ = httpResp.Body.Close()
+			}
+			return nil, apiErr
+		}
+
+		if httpResp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(httpResp.Body)
+			_ = httpResp.Body.Close()
+			return nil, &APIError{
+				StatusCode: httpResp.StatusCode,
+				Message:    string(body),
+			}
+		}
+
+		if resp.GetNotificationPolicies() != nil {
+			all = append(all, resp.GetNotificationPolicies()...)
+		}
+
+		hasMore := resp.HasNextToken() && resp.GetNextToken() != ""
+		_ = httpResp.Body.Close()
+		if !hasMore {
+			break
+		}
+		pageToken = resp.GetNextToken()
+	}
+
+	if all == nil {
+		return []externalEonSdkAPI.NotificationPolicy{}, nil
+	}
+	return all, nil
+}
