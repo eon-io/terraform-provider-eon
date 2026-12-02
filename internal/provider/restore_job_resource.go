@@ -1664,8 +1664,8 @@ func (r *RestoreJobResource) createEc2InstanceRestore(ctx context.Context, data 
 
 	ec2Target := &externalEonSdkAPI.AwsEc2InstanceRestoreTarget{
 		Region:                  config.Region.ValueString(),
-		InstanceType:            config.InstanceType.ValueString(),
-		SubnetId:                config.SubnetId.ValueString(),
+		InstanceType:            externalEonSdkAPI.PtrString(config.InstanceType.ValueString()),
+		SubnetId:                externalEonSdkAPI.PtrString(config.SubnetId.ValueString()),
 		VolumeRestoreParameters: volumeParams,
 	}
 

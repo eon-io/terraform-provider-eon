@@ -1444,7 +1444,7 @@ func (f *fakeEonServer) handleCreateNotificationPolicy(w http.ResponseWriter, r 
 	f.mu.Lock()
 	id := fmt.Sprintf("np-%d", f.nextID)
 	f.nextID++
-	policy := externalEonSdkAPI.NewNotificationPolicy(id, req.GetName(), req.GetEnabled(), *externalEonSdkAPI.NewNullableNotificationPolicyDestination(scrubbed), req.GetEventTypes())
+	policy := externalEonSdkAPI.NewNotificationPolicy(id, req.GetName(), req.GetEnabled(), *externalEonSdkAPI.NewNullableNotificationPolicyDestination(scrubbed), req.GetEvents())
 	f.notificationPolicies[id] = policy
 	f.notifPolicyDests[id] = &destination
 	f.mu.Unlock()
@@ -1487,7 +1487,7 @@ func (f *fakeEonServer) handleUpdateNotificationPolicy(w http.ResponseWriter, r 
 	policy.SetName(req.GetName())
 	policy.SetEnabled(req.GetEnabled())
 	policy.SetDestination(*scrubbed)
-	policy.SetEventTypes(req.GetEventTypes())
+	policy.SetEvents(req.GetEvents())
 	f.notifPolicyDests[id] = &destination
 
 	resp := externalEonSdkAPI.NewUpdateNotificationPolicyResponse()
