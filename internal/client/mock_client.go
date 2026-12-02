@@ -1019,7 +1019,7 @@ func (m *MockEonClient) CreateNotificationPolicy(ctx context.Context, req extern
 	}
 
 	id := fmt.Sprintf("mock-np-%d", m.NotificationPolicyCreateCalls)
-	policy := externalEonSdkAPI.NewNotificationPolicy(id, req.GetName(), req.GetEnabled(), req.Destination, req.GetEventTypes())
+	policy := externalEonSdkAPI.NewNotificationPolicy(id, req.GetName(), req.GetEnabled(), req.Destination, req.GetEvents())
 	m.NotificationPolicies[id] = policy
 	return policy, nil
 }
@@ -1056,7 +1056,7 @@ func (m *MockEonClient) UpdateNotificationPolicy(ctx context.Context, policyId s
 	policy.SetName(req.GetName())
 	policy.SetEnabled(req.GetEnabled())
 	policy.Destination = req.Destination
-	policy.SetEventTypes(req.GetEventTypes())
+	policy.SetEvents(req.GetEvents())
 	return policy, nil
 }
 

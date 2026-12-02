@@ -23,7 +23,7 @@ const notificationPolicyResponse = `{
 		"name": "SOC Slack alerts",
 		"enabled": true,
 		"destination": {"type": "SLACK", "slack": {"channel": "C0123456789"}},
-		"eventTypes": ["BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"]
+		"events": [{"type": "BACKUP_JOB_FAILED"}, {"type": "RESTORE_JOB_FAILED"}]
 	}
 }`
 
@@ -34,7 +34,7 @@ const notificationPoliciesListResponse = `{
 			"name": "SOC Slack alerts",
 			"enabled": true,
 			"destination": {"type": "EMAIL", "email": {"emails": ["soc@example.com"]}},
-			"eventTypes": ["BACKUP_JOB_FAILED"]
+			"events": [{"type": "BACKUP_JOB_FAILED"}]
 		}
 	],
 	"totalCount": 1
@@ -86,7 +86,7 @@ func TestCreateNotificationPolicy(t *testing.T) {
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
 				assert.Equal(t, "SOC Slack alerts", sent.GetName())
 				assert.True(t, sent.GetEnabled())
-				assert.Equal(t, []externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED}, sent.GetEventTypes())
+				assert.Equal(t, []externalEonSdkAPI.NotificationPolicyEvent{*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED)}, sent.GetEvents())
 				sentDest := sent.GetDestination()
 				assert.Equal(t, externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK, sentDest.GetType())
 				sentSlack := sentDest.GetSlack()
@@ -98,7 +98,7 @@ func TestCreateNotificationPolicy(t *testing.T) {
 			req := externalEonSdkAPI.NewCreateNotificationPolicyRequest(
 				"SOC Slack alerts",
 				notificationPolicyDestination(),
-				[]externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED},
+				[]externalEonSdkAPI.NotificationPolicyEvent{*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED)},
 			)
 
 			policy, err := c.CreateNotificationPolicy(context.Background(), *req)
@@ -111,7 +111,7 @@ func TestCreateNotificationPolicy(t *testing.T) {
 			assert.Equal(t, "np-1", policy.GetId())
 			assert.Equal(t, "SOC Slack alerts", policy.GetName())
 			assert.True(t, policy.GetEnabled())
-			assert.Len(t, policy.GetEventTypes(), 2)
+			assert.Len(t, policy.GetEvents(), 2)
 		})
 	}
 }
@@ -200,7 +200,7 @@ func TestUpdateNotificationPolicy(t *testing.T) {
 			req := externalEonSdkAPI.NewUpdateNotificationPolicyRequest(
 				"renamed",
 				notificationPolicyDestination(),
-				[]externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED},
+				[]externalEonSdkAPI.NotificationPolicyEvent{*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED)},
 			)
 			req.SetEnabled(false)
 
@@ -310,8 +310,8 @@ func TestListNotificationPoliciesPaginates(t *testing.T) {
 	t.Parallel()
 
 	pages := map[string]string{
-		"":       `{"notificationPolicies":[{"id":"np-1","name":"a","enabled":true,"destination":{"type":"SNS","sns":{"topicArn":"arn:aws:sns:us-east-1:123456789012:a"}},"eventTypes":["BACKUP_JOB_FAILED"]}],"totalCount":2,"nextToken":"page-2"}`,
-		"page-2": `{"notificationPolicies":[{"id":"np-2","name":"b","enabled":false,"destination":{"type":"SNS","sns":{"topicArn":"arn:aws:sns:us-east-1:123456789012:b"}},"eventTypes":["BACKUP_JOB_FAILED"]}],"totalCount":2}`,
+		"":       `{"notificationPolicies":[{"id":"np-1","name":"a","enabled":true,"destination":{"type":"SNS","sns":{"topicArn":"arn:aws:sns:us-east-1:123456789012:a"}},"events":[{"type":"BACKUP_JOB_FAILED"}]}],"totalCount":2,"nextToken":"page-2"}`,
+		"page-2": `{"notificationPolicies":[{"id":"np-2","name":"b","enabled":false,"destination":{"type":"SNS","sns":{"topicArn":"arn:aws:sns:us-east-1:123456789012:b"}},"events":[{"type":"BACKUP_JOB_FAILED"}]}],"totalCount":2}`,
 	}
 
 	c := newTestClient(roundTripperFunc(func(r *http.Request) (*http.Response, error) {

@@ -31,7 +31,7 @@ type NotificationPolicyListItemModel struct {
 	Id          types.String                           `tfsdk:"id"`
 	Name        types.String                           `tfsdk:"name"`
 	Enabled     types.Bool                             `tfsdk:"enabled"`
-	EventTypes  types.Set                              `tfsdk:"event_types"`
+	Events      []NotificationPolicyEventModel         `tfsdk:"events"`
 	Destination NotificationPolicyListDestinationModel `tfsdk:"destination"`
 }
 
@@ -94,10 +94,17 @@ func (d *NotificationPoliciesDataSource) Schema(ctx context.Context, req datasou
 							MarkdownDescription: "Whether the notification policy is enabled.",
 							Computed:            true,
 						},
-						"event_types": schema.SetAttribute{
+						"events": schema.SetNestedAttribute{
 							MarkdownDescription: "Events that trigger a notification.",
-							ElementType:         types.StringType,
 							Computed:            true,
+							NestedObject: schema.NestedAttributeObject{
+								Attributes: map[string]schema.Attribute{
+									"type": schema.StringAttribute{
+										MarkdownDescription: "Event type, such as `BACKUP_JOB_FAILED`.",
+										Computed:            true,
+									},
+								},
+							},
 						},
 						"destination": schema.SingleNestedAttribute{
 							MarkdownDescription: "Where notifications are sent. The attribute matching `type` is set; the others are null.",
@@ -237,9 +244,6 @@ func (d *NotificationPoliciesDataSource) Read(ctx context.Context, req datasourc
 func notificationPolicyListItem(ctx context.Context, policy *externalEonSdkAPI.NotificationPolicy) (NotificationPolicyListItemModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEventTypes())
-	diags.Append(eventTypeDiags...)
-
 	apiDestination := policy.GetDestination()
 	destination, destinationDiags := notificationPolicyListDestination(ctx, &apiDestination)
 	diags.Append(destinationDiags...)
@@ -248,7 +252,7 @@ func notificationPolicyListItem(ctx context.Context, policy *externalEonSdkAPI.N
 		Id:          types.StringValue(policy.GetId()),
 		Name:        types.StringValue(policy.GetName()),
 		Enabled:     types.BoolValue(policy.GetEnabled()),
-		EventTypes:  eventTypes,
+		Events:      notificationPolicyEventsToModel(policy.GetEvents()),
 		Destination: destination,
 	}, diags
 }

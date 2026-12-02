@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -104,27 +103,36 @@ func notificationPolicyDestinationKey(destinationType externalEonSdkAPI.Notifica
 	return ""
 }
 
-// notificationPolicyEventTypes validates event type names through the SDK, so a typo is reported
+// NotificationPolicyEventModel is one `event` block of eon_notification_policy.
+type NotificationPolicyEventModel struct {
+	Type types.String `tfsdk:"type"`
+}
+
+// notificationPolicyEvents validates event type names through the SDK, so a typo is reported
 // before the request is sent rather than as an opaque 400 from the API.
-func notificationPolicyEventTypes(ctx context.Context, set types.Set) ([]externalEonSdkAPI.NotificationEventType, diag.Diagnostics) {
+func notificationPolicyEvents(models []NotificationPolicyEventModel) ([]externalEonSdkAPI.NotificationPolicyEvent, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	var names []string
-	diags.Append(set.ElementsAs(ctx, &names, false)...)
-	if diags.HasError() {
-		return nil, diags
-	}
-
-	eventTypes := make([]externalEonSdkAPI.NotificationEventType, 0, len(names))
-	for _, name := range names {
-		eventType, err := externalEonSdkAPI.NewNotificationEventTypeFromValue(name)
+	events := make([]externalEonSdkAPI.NotificationPolicyEvent, 0, len(models))
+	for _, model := range models {
+		eventType, err := externalEonSdkAPI.NewNotificationEventTypeFromValue(model.Type.ValueString())
 		if err != nil {
-			diags.AddError("Invalid Attribute", fmt.Sprintf("event_types: %s", err))
+			diags.AddError("Invalid Attribute", fmt.Sprintf("event.type: %s", err))
 			continue
 		}
-		eventTypes = append(eventTypes, *eventType)
+		events = append(events, *externalEonSdkAPI.NewNotificationPolicyEvent(*eventType))
 	}
-	return eventTypes, diags
+	return events, diags
+}
+
+// notificationPolicyEventsToModel maps the API events to `event` blocks. The blocks are a set, so a reordered API
+// response does not show as drift.
+func notificationPolicyEventsToModel(events []externalEonSdkAPI.NotificationPolicyEvent) []NotificationPolicyEventModel {
+	models := make([]NotificationPolicyEventModel, 0, len(events))
+	for _, e := range events {
+		models = append(models, NotificationPolicyEventModel{Type: types.StringValue(string(e.GetType()))})
+	}
+	return models
 }
 
 func stringPtrIfSet(v types.String) *string {
@@ -397,13 +405,4 @@ func notificationPolicyServiceNowToModel(serviceNow *externalEonSdkAPI.Notificat
 	}
 
 	return out
-}
-
-// notificationPolicyEventTypesToSet maps event types to a set so a reordered API response does not show as drift.
-func notificationPolicyEventTypesToSet(eventTypes []externalEonSdkAPI.NotificationEventType) (types.Set, diag.Diagnostics) {
-	elems := make([]attr.Value, 0, len(eventTypes))
-	for _, e := range eventTypes {
-		elems = append(elems, types.StringValue(string(e)))
-	}
-	return types.SetValue(types.StringType, elems)
 }
