@@ -286,10 +286,10 @@ func TestNotificationPolicyRequests(t *testing.T) {
 	require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
 	assert.Equal(t, "SOC Slack alerts", createReq.GetName())
 	assert.False(t, createReq.GetEnabled(), "an explicit false must be sent, not the SDK default of true")
-	assert.ElementsMatch(t, []externalEonSdkAPI.NotificationEventType{
-		externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED,
-		externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_RESTORE_JOB_FAILED,
-	}, createReq.GetEventTypes())
+	assert.ElementsMatch(t, []externalEonSdkAPI.NotificationPolicyEvent{
+		*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED),
+		*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_RESTORE_JOB_FAILED),
+	}, createReq.GetEvents())
 	createDest := createReq.GetDestination()
 	assert.Equal(t, externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK, createDest.GetType())
 
@@ -297,7 +297,7 @@ func TestNotificationPolicyRequests(t *testing.T) {
 	require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
 	assert.Equal(t, "SOC Slack alerts", updateReq.GetName())
 	assert.False(t, updateReq.GetEnabled())
-	assert.Len(t, updateReq.GetEventTypes(), 2)
+	assert.Len(t, updateReq.GetEvents(), 2)
 	updateDest := updateReq.GetDestination()
 	assert.Equal(t, externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SLACK, updateDest.GetType())
 }
@@ -524,7 +524,7 @@ func TestNotificationPolicyToState_PreservesWriteOnlyValues(t *testing.T) {
 			t.Parallel()
 
 			policy := unmarshalNotificationPolicy(t, fmt.Sprintf(
-				`{"id":"np-1","name":"p","enabled":true,"destination":%s,"eventTypes":["BACKUP_JOB_FAILED"]}`, tt.api))
+				`{"id":"np-1","name":"p","enabled":true,"destination":%s,"events":[{"type":"BACKUP_JOB_FAILED"}]}`, tt.api))
 
 			data := &NotificationPolicyResourceModel{Destination: tt.prior}
 			diags := notificationPolicyToState(context.Background(), policy, data)
@@ -616,7 +616,7 @@ func TestNotificationPolicyToState_WebhookHeaders(t *testing.T) {
 				webhook = fmt.Sprintf(`{"type":"WEBHOOK","webhook":{"url":"https://h","headers":%s}}`, tt.apiHeaders)
 			}
 			policy := unmarshalNotificationPolicy(t, fmt.Sprintf(
-				`{"id":"np-1","name":"p","enabled":true,"destination":%s,"eventTypes":["BACKUP_JOB_FAILED"]}`, webhook))
+				`{"id":"np-1","name":"p","enabled":true,"destination":%s,"events":[{"type":"BACKUP_JOB_FAILED"}]}`, webhook))
 
 			data := &NotificationPolicyResourceModel{Destination: tt.prior}
 			diags := notificationPolicyToState(context.Background(), policy, data)
@@ -649,7 +649,7 @@ func TestNotificationPolicyToState_WebhookHeaders(t *testing.T) {
 func TestNotificationPolicyToState_EventTypesAreASet(t *testing.T) {
 	t.Parallel()
 
-	policy := unmarshalNotificationPolicy(t, `{"id":"np-1","name":"p","enabled":false,"destination":{"type":"SNS","sns":{"topicArn":"arn:x"}},"eventTypes":["RESTORE_JOB_FAILED","BACKUP_JOB_FAILED"]}`)
+	policy := unmarshalNotificationPolicy(t, `{"id":"np-1","name":"p","enabled":false,"destination":{"type":"SNS","sns":{"topicArn":"arn:x"}},"events":[{"type":"RESTORE_JOB_FAILED"},{"type":"BACKUP_JOB_FAILED"}]}`)
 
 	data := &NotificationPolicyResourceModel{}
 	diags := notificationPolicyToState(context.Background(), policy, data)
@@ -713,7 +713,7 @@ func TestNotificationPolicyMockClientFailures(t *testing.T) {
 		dest := externalEonSdkAPI.NewNotificationPolicyDestination(externalEonSdkAPI.NOTIFICATION_POLICY_DESTINATION_TYPE_SNS)
 		dest.SetSns(*sns)
 		return *externalEonSdkAPI.NewCreateNotificationPolicyRequest("p", *externalEonSdkAPI.NewNullableNotificationPolicyDestination(dest),
-			[]externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED})
+			[]externalEonSdkAPI.NotificationPolicyEvent{*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED)})
 	}
 
 	tests := []struct {

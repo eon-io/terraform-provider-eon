@@ -451,7 +451,7 @@ func (r *NotificationPolicyResource) ImportState(ctx context.Context, req resour
 }
 
 func notificationPolicyCreateRequest(ctx context.Context, data *NotificationPolicyResourceModel) (externalEonSdkAPI.CreateNotificationPolicyRequest, diag.Diagnostics) {
-	eventTypes, diags := notificationPolicyEventTypes(ctx, data.EventTypes)
+	events, diags := notificationPolicyEvents(ctx, data.EventTypes)
 	destination, destinationDiags := notificationPolicyDestinationRequest(ctx, data.Destination)
 	diags.Append(destinationDiags...)
 	if diags.HasError() {
@@ -461,7 +461,7 @@ func notificationPolicyCreateRequest(ctx context.Context, data *NotificationPoli
 	req := externalEonSdkAPI.NewCreateNotificationPolicyRequest(
 		data.Name.ValueString(),
 		*externalEonSdkAPI.NewNullableNotificationPolicyDestination(destination),
-		eventTypes,
+		events,
 	)
 	req.SetEnabled(data.Enabled.ValueBool())
 
@@ -469,7 +469,7 @@ func notificationPolicyCreateRequest(ctx context.Context, data *NotificationPoli
 }
 
 func notificationPolicyUpdateRequest(ctx context.Context, data *NotificationPolicyResourceModel) (externalEonSdkAPI.UpdateNotificationPolicyRequest, diag.Diagnostics) {
-	eventTypes, diags := notificationPolicyEventTypes(ctx, data.EventTypes)
+	events, diags := notificationPolicyEvents(ctx, data.EventTypes)
 	destination, destinationDiags := notificationPolicyDestinationRequest(ctx, data.Destination)
 	diags.Append(destinationDiags...)
 	if diags.HasError() {
@@ -479,7 +479,7 @@ func notificationPolicyUpdateRequest(ctx context.Context, data *NotificationPoli
 	req := externalEonSdkAPI.NewUpdateNotificationPolicyRequest(
 		data.Name.ValueString(),
 		*externalEonSdkAPI.NewNullableNotificationPolicyDestination(destination),
-		eventTypes,
+		events,
 	)
 	req.SetEnabled(data.Enabled.ValueBool())
 
@@ -495,7 +495,7 @@ func notificationPolicyToState(ctx context.Context, policy *externalEonSdkAPI.No
 	data.Name = types.StringValue(policy.GetName())
 	data.Enabled = types.BoolValue(policy.GetEnabled())
 
-	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEventTypes())
+	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEvents())
 	diags.Append(eventTypeDiags...)
 	data.EventTypes = eventTypes
 

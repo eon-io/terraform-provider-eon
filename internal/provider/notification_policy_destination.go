@@ -104,9 +104,9 @@ func notificationPolicyDestinationKey(destinationType externalEonSdkAPI.Notifica
 	return ""
 }
 
-// notificationPolicyEventTypes validates event type names through the SDK, so a typo is reported
+// notificationPolicyEvents validates event type names through the SDK, so a typo is reported
 // before the request is sent rather than as an opaque 400 from the API.
-func notificationPolicyEventTypes(ctx context.Context, set types.Set) ([]externalEonSdkAPI.NotificationEventType, diag.Diagnostics) {
+func notificationPolicyEvents(ctx context.Context, set types.Set) ([]externalEonSdkAPI.NotificationPolicyEvent, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
 	var names []string
@@ -115,16 +115,16 @@ func notificationPolicyEventTypes(ctx context.Context, set types.Set) ([]externa
 		return nil, diags
 	}
 
-	eventTypes := make([]externalEonSdkAPI.NotificationEventType, 0, len(names))
+	events := make([]externalEonSdkAPI.NotificationPolicyEvent, 0, len(names))
 	for _, name := range names {
 		eventType, err := externalEonSdkAPI.NewNotificationEventTypeFromValue(name)
 		if err != nil {
 			diags.AddError("Invalid Attribute", fmt.Sprintf("event_types: %s", err))
 			continue
 		}
-		eventTypes = append(eventTypes, *eventType)
+		events = append(events, *externalEonSdkAPI.NewNotificationPolicyEvent(*eventType))
 	}
-	return eventTypes, diags
+	return events, diags
 }
 
 func stringPtrIfSet(v types.String) *string {
@@ -399,11 +399,11 @@ func notificationPolicyServiceNowToModel(serviceNow *externalEonSdkAPI.Notificat
 	return out
 }
 
-// notificationPolicyEventTypesToSet maps event types to a set so a reordered API response does not show as drift.
-func notificationPolicyEventTypesToSet(eventTypes []externalEonSdkAPI.NotificationEventType) (types.Set, diag.Diagnostics) {
-	elems := make([]attr.Value, 0, len(eventTypes))
-	for _, e := range eventTypes {
-		elems = append(elems, types.StringValue(string(e)))
+// notificationPolicyEventTypesToSet maps events to a set of their types so a reordered API response does not show as drift.
+func notificationPolicyEventTypesToSet(events []externalEonSdkAPI.NotificationPolicyEvent) (types.Set, diag.Diagnostics) {
+	elems := make([]attr.Value, 0, len(events))
+	for _, e := range events {
+		elems = append(elems, types.StringValue(string(e.GetType())))
 	}
 	return types.SetValue(types.StringType, elems)
 }

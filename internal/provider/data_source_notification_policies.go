@@ -237,7 +237,7 @@ func (d *NotificationPoliciesDataSource) Read(ctx context.Context, req datasourc
 func notificationPolicyListItem(ctx context.Context, policy *externalEonSdkAPI.NotificationPolicy) (NotificationPolicyListItemModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEventTypes())
+	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEvents())
 	diags.Append(eventTypeDiags...)
 
 	apiDestination := policy.GetDestination()
