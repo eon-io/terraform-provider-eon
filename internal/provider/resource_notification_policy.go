@@ -36,7 +36,7 @@ type NotificationPolicyResourceModel struct {
 	Id          types.String                        `tfsdk:"id"`
 	Name        types.String                        `tfsdk:"name"`
 	Enabled     types.Bool                          `tfsdk:"enabled"`
-	EventTypes  types.Set                           `tfsdk:"event_types"`
+	Events      []NotificationPolicyEventModel      `tfsdk:"event"`
 	Destination *NotificationPolicyDestinationModel `tfsdk:"destination"`
 }
 
@@ -66,12 +66,6 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(true),
-			},
-			"event_types": schema.SetAttribute{
-				MarkdownDescription: "Events that trigger a notification, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. " +
-					"Supported values: " + notificationEventTypesMarkdown() + ".",
-				ElementType: types.StringType,
-				Required:    true,
 			},
 			"destination": schema.SingleNestedAttribute{
 				MarkdownDescription: "Where notifications are sent. Set `type` and the attribute with the matching name, for example `slack` when `type` is `SLACK`.",
@@ -222,6 +216,21 @@ func (r *NotificationPolicyResource) Schema(ctx context.Context, req resource.Sc
 				},
 			},
 		},
+		Blocks: map[string]schema.Block{
+			"event": schema.SetNestedBlock{
+				MarkdownDescription: "An event that triggers a notification. Set at least one `event` block, and set each event type only once. " +
+					"Per-event settings, such as filters, will be added to this block later.",
+				NestedObject: schema.NestedBlockObject{
+					Attributes: map[string]schema.Attribute{
+						"type": schema.StringAttribute{
+							MarkdownDescription: "Event type, such as `BACKUP_JOB_FAILED` or `RESTORE_JOB_SUCCEEDED`. " +
+								"Supported values: " + notificationEventTypesMarkdown() + ".",
+							Required: true,
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -289,19 +298,44 @@ func (r *NotificationPolicyResource) ValidateConfig(ctx context.Context, req res
 		validateServiceNowConfig(serviceNow, &resp.Diagnostics)
 	}
 
-	var eventTypes types.Set
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("event_types"), &eventTypes)...)
-	if resp.Diagnostics.HasError() || eventTypes.IsNull() || eventTypes.IsUnknown() {
+	validateNotificationPolicyEvents(ctx, req, resp)
+}
+
+// validateNotificationPolicyEvents checks that the config has at least one event block, that each event type is
+// supported, and that each event type appears only once, as the API requires.
+func validateNotificationPolicyEvents(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	eventPath := path.Root("event")
+
+	var events types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, eventPath, &events)...)
+	if resp.Diagnostics.HasError() || events.IsUnknown() {
 		return
 	}
-	for _, elem := range eventTypes.Elements() {
-		name, ok := elem.(types.String)
-		if !ok || name.IsNull() || name.IsUnknown() {
+	if len(events.Elements()) == 0 {
+		resp.Diagnostics.AddAttributeError(eventPath, "Missing Event", "At least one event block is required.")
+		return
+	}
+
+	var models []NotificationPolicyEventModel
+	resp.Diagnostics.Append(events.ElementsAs(ctx, &models, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	seen := make(map[string]bool, len(models))
+	for _, event := range models {
+		if event.Type.IsNull() || event.Type.IsUnknown() {
 			continue
 		}
-		if _, err := externalEonSdkAPI.NewNotificationEventTypeFromValue(name.ValueString()); err != nil {
-			resp.Diagnostics.AddAttributeError(path.Root("event_types"), "Invalid Attribute Value", err.Error())
+		name := event.Type.ValueString()
+		if _, err := externalEonSdkAPI.NewNotificationEventTypeFromValue(name); err != nil {
+			resp.Diagnostics.AddAttributeError(eventPath, "Invalid Attribute Value", err.Error())
+			continue
 		}
+		if seen[name] {
+			resp.Diagnostics.AddAttributeError(eventPath, "Duplicate Event Type",
+				fmt.Sprintf("Event type %q is set in more than one event block. Set each event type only once.", name))
+		}
+		seen[name] = true
 	}
 }
 
@@ -451,7 +485,7 @@ func (r *NotificationPolicyResource) ImportState(ctx context.Context, req resour
 }
 
 func notificationPolicyCreateRequest(ctx context.Context, data *NotificationPolicyResourceModel) (externalEonSdkAPI.CreateNotificationPolicyRequest, diag.Diagnostics) {
-	events, diags := notificationPolicyEvents(ctx, data.EventTypes)
+	events, diags := notificationPolicyEvents(data.Events)
 	destination, destinationDiags := notificationPolicyDestinationRequest(ctx, data.Destination)
 	diags.Append(destinationDiags...)
 	if diags.HasError() {
@@ -469,7 +503,7 @@ func notificationPolicyCreateRequest(ctx context.Context, data *NotificationPoli
 }
 
 func notificationPolicyUpdateRequest(ctx context.Context, data *NotificationPolicyResourceModel) (externalEonSdkAPI.UpdateNotificationPolicyRequest, diag.Diagnostics) {
-	events, diags := notificationPolicyEvents(ctx, data.EventTypes)
+	events, diags := notificationPolicyEvents(data.Events)
 	destination, destinationDiags := notificationPolicyDestinationRequest(ctx, data.Destination)
 	diags.Append(destinationDiags...)
 	if diags.HasError() {
@@ -495,9 +529,7 @@ func notificationPolicyToState(ctx context.Context, policy *externalEonSdkAPI.No
 	data.Name = types.StringValue(policy.GetName())
 	data.Enabled = types.BoolValue(policy.GetEnabled())
 
-	eventTypes, eventTypeDiags := notificationPolicyEventTypesToSet(policy.GetEvents())
-	diags.Append(eventTypeDiags...)
-	data.EventTypes = eventTypes
+	data.Events = notificationPolicyEventsToModel(policy.GetEvents())
 
 	apiDestination := policy.GetDestination()
 	destination, destinationDiags := notificationPolicyDestinationToModel(ctx, &apiDestination, data.Destination)

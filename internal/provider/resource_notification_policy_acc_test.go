@@ -43,7 +43,12 @@ func TestAccNotificationPolicy(t *testing.T) {
 	emailConfig := server.providerConfig() + `
 resource "eon_notification_policy" "test" {
   name        = "ransomware-alerts"
-  event_types = ["RANSOMWARE_DETECTED_IN_RESOURCE", "RANSOMWARE_DETECTED_IN_SNAPSHOT"]
+  event {
+    type = "RANSOMWARE_DETECTED_IN_RESOURCE"
+  }
+  event {
+    type = "RANSOMWARE_DETECTED_IN_SNAPSHOT"
+  }
 
   destination = {
     type = "EMAIL"
@@ -65,7 +70,12 @@ data "eon_notification_policies" "all" {
 				Config: server.providerConfig() + `
 resource "eon_notification_policy" "test" {
   name        = "job-failures"
-  event_types = ["BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"]
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
+  event {
+    type = "RESTORE_JOB_FAILED"
+  }
 
   destination = {
     type = "SLACK"
@@ -84,9 +94,9 @@ data "eon_notification_policies" "all" {
 					resource.TestCheckResourceAttrSet(resourceName, "id"),
 					resource.TestCheckResourceAttr(resourceName, "name", "job-failures"),
 					resource.TestCheckResourceAttr(resourceName, "enabled", "true"),
-					resource.TestCheckResourceAttr(resourceName, "event_types.#", "2"),
-					resource.TestCheckTypeSetElemAttr(resourceName, "event_types.*", "BACKUP_JOB_FAILED"),
-					resource.TestCheckTypeSetElemAttr(resourceName, "event_types.*", "RESTORE_JOB_FAILED"),
+					resource.TestCheckResourceAttr(resourceName, "event.#", "2"),
+					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "event.*", map[string]string{"type": "BACKUP_JOB_FAILED"}),
+					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "event.*", map[string]string{"type": "RESTORE_JOB_FAILED"}),
 					resource.TestCheckResourceAttr(resourceName, "destination.type", "SLACK"),
 					resource.TestCheckResourceAttr(resourceName, "destination.slack.channel", "C0123456789"),
 					resource.TestCheckResourceAttr(resourceName, "destination.slack.token", "xoxb-first"),
@@ -95,7 +105,8 @@ data "eon_notification_policies" "all" {
 					resource.TestCheckResourceAttrPair(dataSourceName, "policies.0.id", resourceName, "id"),
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.name", "job-failures"),
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.enabled", "true"),
-					resource.TestCheckResourceAttr(dataSourceName, "policies.0.event_types.#", "2"),
+					resource.TestCheckResourceAttr(dataSourceName, "policies.0.events.#", "2"),
+					resource.TestCheckTypeSetElemNestedAttrs(dataSourceName, "policies.0.events.*", map[string]string{"type": "BACKUP_JOB_FAILED"}),
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.destination.type", "SLACK"),
 					resource.TestCheckResourceAttr(dataSourceName, "policies.0.destination.slack.channel", "C0123456789"),
 					resource.TestCheckNoResourceAttr(dataSourceName, "policies.0.destination.slack.token"),
@@ -120,7 +131,15 @@ data "eon_notification_policies" "all" {
 resource "eon_notification_policy" "test" {
   name        = "policy-changes"
   enabled     = false
-  event_types = ["BACKUP_POLICY_CREATED", "BACKUP_POLICY_UPDATED", "BACKUP_POLICY_DELETED"]
+  event {
+    type = "BACKUP_POLICY_CREATED"
+  }
+  event {
+    type = "BACKUP_POLICY_UPDATED"
+  }
+  event {
+    type = "BACKUP_POLICY_DELETED"
+  }
 
   destination = {
     type = "WEBHOOK"
@@ -147,7 +166,7 @@ data "eon_notification_policies" "all" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(resourceName, "name", "policy-changes"),
 					resource.TestCheckResourceAttr(resourceName, "enabled", "false"),
-					resource.TestCheckResourceAttr(resourceName, "event_types.#", "3"),
+					resource.TestCheckResourceAttr(resourceName, "event.#", "3"),
 					resource.TestCheckResourceAttr(resourceName, "destination.type", "WEBHOOK"),
 					resource.TestCheckNoResourceAttr(resourceName, "destination.slack"),
 					resource.TestCheckResourceAttr(resourceName, "destination.webhook.url", "https://hooks.example.com/eon"),
@@ -207,7 +226,9 @@ data "eon_notification_policies" "all" {
 				Config: server.providerConfig() + `
 resource "eon_notification_policy" "test" {
   name        = "mismatched"
-  event_types = ["BACKUP_JOB_FAILED"]
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
 
   destination = {
     type = "SLACK"
@@ -224,7 +245,9 @@ resource "eon_notification_policy" "test" {
 				Config: server.providerConfig() + `
 resource "eon_notification_policy" "test" {
   name        = "bad-event"
-  event_types = ["NOT_AN_EVENT"]
+  event {
+    type = "NOT_AN_EVENT"
+  }
 
   destination = {
     type = "EMAIL"
@@ -363,7 +386,9 @@ func TestAccNotificationPolicyDestinationTypes(t *testing.T) {
 						Config: server.providerConfig() + fmt.Sprintf(`
 resource "eon_notification_policy" "test" {
   name        = %q
-  event_types = ["BACKUP_JOB_FAILED"]
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
 
   destination = %s
 }
@@ -389,7 +414,9 @@ resource "eon_notification_policy" "test" {
 						Config: server.providerConfig() + fmt.Sprintf(`
 resource "eon_notification_policy" "test" {
   name        = %q
-  event_types = ["BACKUP_JOB_FAILED"]
+  event {
+    type = "BACKUP_JOB_FAILED"
+  }
 
   destination = %s
 }

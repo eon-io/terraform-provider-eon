@@ -34,7 +34,7 @@ Read-Only:
 
 - `destination` (Attributes) Where notifications are sent. The attribute matching `type` is set; the others are null. (see [below for nested schema](#nestedatt--policies--destination))
 - `enabled` (Boolean) Whether the notification policy is enabled.
-- `event_types` (Set of String) Events that trigger a notification.
+- `events` (Attributes Set) Events that trigger a notification. (see [below for nested schema](#nestedatt--policies--events))
 - `id` (String) Eon-assigned ID of the notification policy.
 - `name` (String) Display name of the notification policy.
 
@@ -108,3 +108,12 @@ Read-Only:
 
 - `header_names` (List of String) Names of the custom headers sent with each request. Header values are never returned.
 - `url` (String) URL of the webhook endpoint.
+
+
+
+<a id="nestedatt--policies--events"></a>
+### Nested Schema for `policies.events`
+
+Read-Only:
+
+- `type` (String) Event type, such as `BACKUP_JOB_FAILED`.
