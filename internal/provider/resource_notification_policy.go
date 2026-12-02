@@ -256,12 +256,19 @@ func (r *NotificationPolicyResource) Configure(ctx context.Context, req resource
 	r.client = eonClient
 }
 
-// ValidateConfig checks that the destination attribute matching `type` is the only one set, so a mismatch is
-// reported at plan time rather than as an opaque 400 from the API. Values that aren't known yet are skipped.
+// ValidateConfig checks the event blocks and that the destination attribute matching `type` is the only one set,
+// so a mistake is reported at plan time rather than as an opaque 400 from the API. Values that aren't known yet are
+// skipped. The event blocks are checked on their own, so an unknown destination doesn't hide a missing event.
 func (r *NotificationPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	validateNotificationPolicyEvents(ctx, req, resp)
+	validateNotificationPolicyDestination(ctx, req, resp)
+}
+
+func validateNotificationPolicyDestination(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var destination types.Object
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("destination"), &destination)...)
-	if resp.Diagnostics.HasError() || destination.IsNull() || destination.IsUnknown() {
+	diags := req.Config.GetAttribute(ctx, path.Root("destination"), &destination)
+	resp.Diagnostics.Append(diags...)
+	if diags.HasError() || destination.IsNull() || destination.IsUnknown() {
 		return
 	}
 
@@ -297,8 +304,6 @@ func (r *NotificationPolicyResource) ValidateConfig(ctx context.Context, req res
 	if serviceNow, ok := attrs["service_now"].(types.Object); ok && !serviceNow.IsNull() && !serviceNow.IsUnknown() {
 		validateServiceNowConfig(serviceNow, &resp.Diagnostics)
 	}
-
-	validateNotificationPolicyEvents(ctx, req, resp)
 }
 
 // validateNotificationPolicyEvents checks that the config has at least one event block, that each event type is
@@ -307,8 +312,9 @@ func validateNotificationPolicyEvents(ctx context.Context, req resource.Validate
 	eventPath := path.Root("event")
 
 	var events types.Set
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, eventPath, &events)...)
-	if resp.Diagnostics.HasError() || events.IsUnknown() {
+	diags := req.Config.GetAttribute(ctx, eventPath, &events)
+	resp.Diagnostics.Append(diags...)
+	if diags.HasError() || events.IsUnknown() {
 		return
 	}
 	if len(events.Elements()) == 0 {
@@ -317,8 +323,9 @@ func validateNotificationPolicyEvents(ctx context.Context, req resource.Validate
 	}
 
 	var models []NotificationPolicyEventModel
-	resp.Diagnostics.Append(events.ElementsAs(ctx, &models, false)...)
-	if resp.Diagnostics.HasError() {
+	diags = events.ElementsAs(ctx, &models, false)
+	resp.Diagnostics.Append(diags...)
+	if diags.HasError() {
 		return
 	}
 	seen := make(map[string]bool, len(models))

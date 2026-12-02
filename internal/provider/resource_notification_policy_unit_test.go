@@ -919,6 +919,16 @@ func TestNotificationPolicyResource_ValidateConfig(t *testing.T) {
 			wantErrors: 1,
 		},
 		{
+			name:       "no event blocks with an unknown destination type",
+			config:     map[string]any{"name": "p", "event": []any{}, "destination": map[string]any{"type": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "slack": slack}},
+			wantErrors: 1,
+		},
+		{
+			name:       "no event blocks and an invalid destination type",
+			config:     map[string]any{"name": "p", "event": []any{}, "destination": map[string]any{"type": "PAGERDUTY", "slack": slack}},
+			wantErrors: 2,
+		},
+		{
 			name:       "no event blocks",
 			config:     map[string]any{"name": "p", "event": []any{}, "destination": map[string]any{"type": "SLACK", "slack": slack}},
 			wantErrors: 1,
