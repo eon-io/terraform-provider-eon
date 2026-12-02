@@ -181,7 +181,7 @@ func TestNotificationPolicyListItem(t *testing.T) {
 			assert.Equal(t, "np-1", item.Id.ValueString())
 			assert.Equal(t, "p", item.Name.ValueString())
 			assert.False(t, item.Enabled.ValueBool())
-			assert.Len(t, item.EventTypes.Elements(), 2)
+			assert.ElementsMatch(t, notificationEvents("BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"), item.Events)
 			tt.check(t, item.Destination)
 		})
 	}

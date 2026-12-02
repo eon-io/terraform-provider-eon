@@ -16,16 +16,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func notificationEventTypesSet(t *testing.T, names ...string) types.Set {
-	t.Helper()
-	set, diags := types.SetValueFrom(context.Background(), types.StringType, names)
-	require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
-	return set
+func notificationEvents(names ...string) []NotificationPolicyEventModel {
+	events := make([]NotificationPolicyEventModel, 0, len(names))
+	for _, name := range names {
+		events = append(events, NotificationPolicyEventModel{Type: types.StringValue(name)})
+	}
+	return events
 }
 
 func notificationEmailsSet(t *testing.T, emails ...string) types.Set {
 	t.Helper()
-	return notificationEventTypesSet(t, emails...)
+	set, diags := types.SetValueFrom(context.Background(), types.StringType, emails)
+	require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
+	return set
 }
 
 func unmarshalNotificationPolicy(t *testing.T, body string) *externalEonSdkAPI.NotificationPolicy {
@@ -273,9 +276,9 @@ func TestNotificationPolicyRequests(t *testing.T) {
 	t.Parallel()
 
 	data := &NotificationPolicyResourceModel{
-		Name:       types.StringValue("SOC Slack alerts"),
-		Enabled:    types.BoolValue(false),
-		EventTypes: notificationEventTypesSet(t, "BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"),
+		Name:    types.StringValue("SOC Slack alerts"),
+		Enabled: types.BoolValue(false),
+		Events:  notificationEvents("BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"),
 		Destination: &NotificationPolicyDestinationModel{
 			Type:  types.StringValue("SLACK"),
 			Slack: &NotificationPolicySlackModel{Channel: types.StringValue("C0123456789"), Token: types.StringValue("xoxb-1")},
@@ -307,9 +310,9 @@ func TestNotificationPolicyRequestsRejectInvalid(t *testing.T) {
 
 	valid := func() NotificationPolicyResourceModel {
 		return NotificationPolicyResourceModel{
-			Name:       types.StringValue("p"),
-			Enabled:    types.BoolValue(true),
-			EventTypes: notificationEventTypesSet(t, "BACKUP_JOB_FAILED"),
+			Name:    types.StringValue("p"),
+			Enabled: types.BoolValue(true),
+			Events:  notificationEvents("BACKUP_JOB_FAILED"),
 			Destination: &NotificationPolicyDestinationModel{
 				Type: types.StringValue("SNS"),
 				Sns:  &NotificationPolicySnsModel{TopicArn: types.StringValue("arn:aws:sns:us-east-1:123456789012:eon")},
@@ -323,16 +326,16 @@ func TestNotificationPolicyRequestsRejectInvalid(t *testing.T) {
 		wantErrors int
 	}{
 		{name: "invalid event type", mutate: func(m *NotificationPolicyResourceModel) {
-			m.EventTypes = notificationEventTypesSet(t, "BACKUP_JOB_FAILED", "NOT_AN_EVENT")
+			m.Events = notificationEvents("BACKUP_JOB_FAILED", "NOT_AN_EVENT")
 		}, wantErrors: 1},
 		{name: "every event type invalid reports each", mutate: func(m *NotificationPolicyResourceModel) {
-			m.EventTypes = notificationEventTypesSet(t, "NOPE", "ALSO_NOPE")
+			m.Events = notificationEvents("NOPE", "ALSO_NOPE")
 		}, wantErrors: 2},
 		{name: "invalid destination", mutate: func(m *NotificationPolicyResourceModel) {
 			m.Destination = &NotificationPolicyDestinationModel{Type: types.StringValue("PAGERDUTY")}
 		}, wantErrors: 1},
 		{name: "invalid event type and destination", mutate: func(m *NotificationPolicyResourceModel) {
-			m.EventTypes = notificationEventTypesSet(t, "NOPE")
+			m.Events = notificationEvents("NOPE")
 			m.Destination = nil
 		}, wantErrors: 2},
 	}
@@ -646,7 +649,7 @@ func TestNotificationPolicyToState_WebhookHeaders(t *testing.T) {
 	}
 }
 
-func TestNotificationPolicyToState_EventTypesAreASet(t *testing.T) {
+func TestNotificationPolicyToState_Events(t *testing.T) {
 	t.Parallel()
 
 	policy := unmarshalNotificationPolicy(t, `{"id":"np-1","name":"p","enabled":false,"destination":{"type":"SNS","sns":{"topicArn":"arn:x"}},"events":[{"type":"RESTORE_JOB_FAILED"},{"type":"BACKUP_JOB_FAILED"}]}`)
@@ -656,7 +659,7 @@ func TestNotificationPolicyToState_EventTypesAreASet(t *testing.T) {
 	require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
 
 	assert.False(t, data.Enabled.ValueBool())
-	assert.True(t, data.EventTypes.Equal(notificationEventTypesSet(t, "BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED")))
+	assert.ElementsMatch(t, notificationEvents("BACKUP_JOB_FAILED", "RESTORE_JOB_FAILED"), data.Events)
 }
 
 func TestNotificationPolicyRoundTripThroughMockClient(t *testing.T) {
@@ -672,7 +675,7 @@ func TestNotificationPolicyRoundTripThroughMockClient(t *testing.T) {
 			data := &NotificationPolicyResourceModel{
 				Name:        types.StringValue("policy"),
 				Enabled:     types.BoolValue(true),
-				EventTypes:  notificationEventTypesSet(t, "BACKUP_JOB_FAILED"),
+				Events:      notificationEvents("BACKUP_JOB_FAILED"),
 				Destination: tt.destination,
 			}
 
@@ -819,7 +822,7 @@ func TestNotificationPolicyResource_ValidateConfig(t *testing.T) {
 	r.Schema(context.Background(), resource.SchemaRequest{}, &schemaResp)
 	schemaType := schemaResp.Schema.Type().TerraformType(context.Background())
 
-	events := []any{"BACKUP_JOB_FAILED"}
+	events := []any{map[string]any{"type": "BACKUP_JOB_FAILED"}}
 	slack := map[string]any{"channel": "C1", "token": "t"}
 	email := map[string]any{"emails": []any{"a@example.com"}}
 
@@ -830,49 +833,49 @@ func TestNotificationPolicyResource_ValidateConfig(t *testing.T) {
 	}{
 		{
 			name:   "valid slack",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SLACK", "slack": slack}},
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SLACK", "slack": slack}},
 		},
 		{
 			name:   "valid email",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "EMAIL", "email": email}},
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "EMAIL", "email": email}},
 		},
 		{
 			name: "valid service now oauth",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
 				"instance_url": "https://i", "auth_method": "OAUTH_CLIENT_CREDENTIALS",
 				"oauth_client_credentials": map[string]any{"client_id": "c", "client_secret": "s"},
 			}}},
 		},
 		{
 			name:       "invalid destination type",
-			config:     map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "PAGERDUTY", "slack": slack}},
+			config:     map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "PAGERDUTY", "slack": slack}},
 			wantErrors: 1,
 		},
 		{
 			name:       "matching settings missing",
-			config:     map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SLACK"}},
+			config:     map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SLACK"}},
 			wantErrors: 1,
 		},
 		{
 			name:       "settings of another type set",
-			config:     map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SLACK", "slack": slack, "email": email}},
+			config:     map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SLACK", "slack": slack, "email": email}},
 			wantErrors: 1,
 		},
 		{
 			name:       "wrong settings only",
-			config:     map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SLACK", "email": email}},
+			config:     map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SLACK", "email": email}},
 			wantErrors: 2,
 		},
 		{
 			name: "service now basic without credentials",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
 				"instance_url": "https://i", "auth_method": "BASIC",
 			}}},
 			wantErrors: 1,
 		},
 		{
 			name: "service now with credentials of the other method",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
 				"instance_url": "https://i", "auth_method": "BASIC",
 				"basic":                    map[string]any{"username": "u", "password": "p"},
 				"oauth_client_credentials": map[string]any{"client_id": "c", "client_secret": "s"},
@@ -881,33 +884,59 @@ func TestNotificationPolicyResource_ValidateConfig(t *testing.T) {
 		},
 		{
 			name: "service now invalid auth method",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{"type": "SERVICE_NOW", "service_now": map[string]any{
 				"instance_url": "https://i", "auth_method": "KERBEROS",
 			}}},
 			wantErrors: 1,
 		},
 		{
 			name:       "invalid event type",
-			config:     map[string]any{"name": "p", "event_types": []any{"BACKUP_JOB_FAILED", "NOT_AN_EVENT"}, "destination": map[string]any{"type": "SLACK", "slack": slack}},
+			config:     map[string]any{"name": "p", "event": []any{map[string]any{"type": "BACKUP_JOB_FAILED"}, map[string]any{"type": "NOT_AN_EVENT"}}, "destination": map[string]any{"type": "SLACK", "slack": slack}},
 			wantErrors: 1,
 		},
 		{
 			name: "unknown destination type is skipped",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{
 				"type": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "slack": slack}},
 		},
 		{
 			name: "unknown settings are skipped",
-			config: map[string]any{"name": "p", "event_types": events, "destination": map[string]any{
+			config: map[string]any{"name": "p", "event": events, "destination": map[string]any{
 				"type": "SLACK", "slack": tftypes.NewValue(schemaType.(tftypes.Object).AttributeTypes["destination"].(tftypes.Object).AttributeTypes["slack"], tftypes.UnknownValue)}},
 		},
 		{
 			name:   "unknown destination is skipped",
-			config: map[string]any{"name": "p", "event_types": events, "destination": tftypes.NewValue(schemaType.(tftypes.Object).AttributeTypes["destination"], tftypes.UnknownValue)},
+			config: map[string]any{"name": "p", "event": events, "destination": tftypes.NewValue(schemaType.(tftypes.Object).AttributeTypes["destination"], tftypes.UnknownValue)},
 		},
 		{
-			name:   "unknown event types are skipped",
-			config: map[string]any{"name": "p", "event_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, tftypes.UnknownValue), "destination": map[string]any{"type": "SLACK", "slack": slack}},
+			name:   "unknown events are skipped",
+			config: map[string]any{"name": "p", "event": tftypes.NewValue(schemaType.(tftypes.Object).AttributeTypes["event"], tftypes.UnknownValue), "destination": map[string]any{"type": "SLACK", "slack": slack}},
+		},
+		{
+			name: "duplicate event type",
+			config: map[string]any{"name": "p", "event": []any{map[string]any{"type": "BACKUP_JOB_FAILED"}, map[string]any{"type": "BACKUP_JOB_FAILED"}},
+				"destination": map[string]any{"type": "SLACK", "slack": slack}},
+			wantErrors: 1,
+		},
+		{
+			name:       "no event blocks with an unknown destination type",
+			config:     map[string]any{"name": "p", "event": []any{}, "destination": map[string]any{"type": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "slack": slack}},
+			wantErrors: 1,
+		},
+		{
+			name:       "no event blocks and an invalid destination type",
+			config:     map[string]any{"name": "p", "event": []any{}, "destination": map[string]any{"type": "PAGERDUTY", "slack": slack}},
+			wantErrors: 2,
+		},
+		{
+			name:       "no event blocks",
+			config:     map[string]any{"name": "p", "event": []any{}, "destination": map[string]any{"type": "SLACK", "slack": slack}},
+			wantErrors: 1,
+		},
+		{
+			name: "unknown event type is skipped",
+			config: map[string]any{"name": "p", "event": []any{map[string]any{"type": tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}},
+				"destination": map[string]any{"type": "SLACK", "slack": slack}},
 		},
 	}
 
