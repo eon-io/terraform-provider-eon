@@ -61,7 +61,7 @@ func TestNotificationPoliciesDataSource_ListWithMockClient(t *testing.T) {
 					fmt.Sprintf("policy-%d", i+1),
 					true,
 					*externalEonSdkAPI.NewNullableNotificationPolicyDestination(dest),
-					[]externalEonSdkAPI.NotificationEventType{externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED},
+					[]externalEonSdkAPI.NotificationPolicyEvent{*externalEonSdkAPI.NewNotificationPolicyEvent(externalEonSdkAPI.NOTIFICATION_EVENT_TYPE_BACKUP_JOB_FAILED)},
 				))
 			}
 
@@ -173,7 +173,7 @@ func TestNotificationPolicyListItem(t *testing.T) {
 			t.Parallel()
 
 			policy := unmarshalNotificationPolicy(t, fmt.Sprintf(
-				`{"id":"np-1","name":"p","enabled":false,"destination":%s,"eventTypes":["BACKUP_JOB_FAILED","RESTORE_JOB_FAILED"]}`, tt.destination))
+				`{"id":"np-1","name":"p","enabled":false,"destination":%s,"events":[{"type":"BACKUP_JOB_FAILED"},{"type":"RESTORE_JOB_FAILED"}]}`, tt.destination))
 
 			item, diags := notificationPolicyListItem(context.Background(), policy)
 			require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags.Errors())
