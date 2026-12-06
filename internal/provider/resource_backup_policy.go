@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -398,11 +399,12 @@ func (r *BackupPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"resource_types": schema.ListAttribute{
-								MarkdownDescription: "Resource types this standard plan is scoped to (for example 'AWS_RDS'). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.",
+								MarkdownDescription: "Resource types this standard plan is scoped to (for example 'AWS_RDS'; validated against the SDK resource type enum). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.",
 								Optional:            true,
 								Computed:            true,
 								ElementType:         types.StringType,
 								PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+								Validators:          []validator.List{resourceTypeListValidator{}},
 							},
 							"schedule_timezone": schema.StringAttribute{
 								MarkdownDescription: "Time zone applied to every schedule window on this policy (mirrors the console's \"Schedules are in\" setting): 'UTC' runs windows at a fixed UTC hour; 'RESOURCE' runs them at the same local hour in each resource's own region time zone. Defaults to 'UTC' when omitted.",
@@ -1517,8 +1519,35 @@ func (scheduleTimezoneValidator) ValidateString(_ context.Context, req validator
 		fmt.Sprintf("must be one of %v, got %q", externalEonSdkAPI.AllowedScheduleTimezoneEnumValues, req.ConfigValue.ValueString()))
 }
 
-// applyScheduleTimezone sets the plan-level schedule time zone when the config provides one.
-// An empty value leaves the SDK default (UTC) so existing policies keep their historical behavior.
+// resourceTypeListValidator rejects resource types outside the SDK enum at plan time instead of
+// letting the API fail the apply.
+type resourceTypeListValidator struct{}
+
+func (resourceTypeListValidator) Description(_ context.Context) string {
+	return fmt.Sprintf("each value must be one of: %v", externalEonSdkAPI.AllowedResourceTypeEnumValues)
+}
+
+func (v resourceTypeListValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (resourceTypeListValidator) ValidateList(ctx context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	var values []types.String
+	resp.Diagnostics.Append(req.ConfigValue.ElementsAs(ctx, &values, false)...)
+	for _, value := range values {
+		if value.IsNull() || value.IsUnknown() {
+			continue
+		}
+		if !slices.Contains(externalEonSdkAPI.AllowedResourceTypeEnumValues, externalEonSdkAPI.ResourceType(value.ValueString())) {
+			resp.Diagnostics.AddAttributeError(req.Path, "Invalid resource_types",
+				fmt.Sprintf("must be one of %v, got %q", externalEonSdkAPI.AllowedResourceTypeEnumValues, value.ValueString()))
+		}
+	}
+}
+
 // standardPlanResourceTypes returns nil when the attribute is null or unknown so the API keeps the
 // saved scope, and a non-nil (possibly empty) slice when configured so an empty list clears it.
 func standardPlanResourceTypes(ctx context.Context, list types.List) ([]externalEonSdkAPI.ResourceType, diag.Diagnostics) {
@@ -1534,6 +1563,8 @@ func standardPlanResourceTypes(ctx context.Context, list types.List) ([]external
 	return resourceTypes, diags
 }
 
+// applyScheduleTimezone sets the plan-level schedule time zone when the config provides one.
+// An empty value leaves the SDK default (UTC) so existing policies keep their historical behavior.
 func applyScheduleTimezone(plan *externalEonSdkAPI.StandardBackupPolicyPlan, tz types.String) {
 	if v := tz.ValueString(); v != "" {
 		plan.SetScheduleTimezone(externalEonSdkAPI.ScheduleTimezone(v))

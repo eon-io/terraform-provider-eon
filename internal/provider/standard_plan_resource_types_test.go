@@ -6,6 +6,7 @@ import (
 
 	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,6 +77,29 @@ func TestFlattenStandardPlanResourceTypes(t *testing.T) {
 			got, diags := flattenStandardPlan(context.Background(), standardType, *plan, types.ObjectNull(standardType.AttrTypes))
 			require.False(t, diags.HasError(), diags)
 			assert.Equal(t, types.ListValueMust(types.StringType, tt.want), got.Attributes()["resource_types"])
+		})
+	}
+}
+
+func TestResourceTypeListValidator(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		in      types.List
+		wantErr bool
+	}{
+		{name: "valid", in: types.ListValueMust(types.StringType, []attr.Value{types.StringValue("AWS_RDS")})},
+		{name: "empty", in: types.ListValueMust(types.StringType, []attr.Value{})},
+		{name: "null", in: types.ListNull(types.StringType)},
+		{name: "typo", in: types.ListValueMust(types.StringType, []attr.Value{types.StringValue("RDS")}), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			resp := &validator.ListResponse{}
+			resourceTypeListValidator{}.ValidateList(context.Background(), validator.ListRequest{ConfigValue: tt.in}, resp)
+			assert.Equal(t, tt.wantErr, resp.Diagnostics.HasError())
 		})
 	}
 }

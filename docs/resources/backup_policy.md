@@ -981,7 +981,7 @@ Required:
 
 Optional:
 
-- `resource_types` (List of String) Resource types this standard plan is scoped to (for example 'AWS_RDS'). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.
+- `resource_types` (List of String) Resource types this standard plan is scoped to (for example 'AWS_RDS'; validated against the SDK resource type enum). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.
 - `schedule_timezone` (String) Time zone applied to every schedule window on this policy (mirrors the console's "Schedules are in" setting): 'UTC' runs windows at a fixed UTC hour; 'RESOURCE' runs them at the same local hour in each resource's own region time zone. Defaults to 'UTC' when omitted.
 
 <a id="nestedatt--backup_plan--standard_plan--backup_schedules"></a>
