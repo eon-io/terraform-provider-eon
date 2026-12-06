@@ -101,6 +101,7 @@ type fakeEonServer struct {
 	awsVpcs              map[string]*externalEonSdkAPI.ListAwsVpcsResponse
 	encryptionKeys       map[string]*externalEonSdkAPI.EncryptionKeys
 	encryptionKeyQueries []string
+	vaults               fakeVaults
 	nextID               int
 }
 
@@ -329,6 +330,10 @@ func (f *fakeEonServer) handle(w http.ResponseWriter, r *http.Request) {
 			"expires_in":   43200,
 			"token_type":   "Bearer",
 		})
+		return
+	}
+
+	if f.handleVaults(w, r, path) {
 		return
 	}
 
