@@ -43,6 +43,40 @@ resource "eon_backup_policy" "daily_backup" {
   }
 }
 
+# Example: RDS-scoped standard policy
+# Scoping the plan to a resource type applies that type's minimum retention
+# (for example an account-level 3-day minimum for AWS_RDS). Omit resource_types
+# to keep the policy's existing scope; set it to [] to make it unrestricted.
+resource "eon_backup_policy" "rds_short_retention" {
+  name    = "RDS Short Retention"
+  enabled = true
+
+  resource_selector = {
+    resource_selection_mode = "ALL"
+  }
+
+  backup_plan = {
+    backup_policy_type = "STANDARD"
+    standard_plan = {
+      resource_types = ["AWS_RDS"]
+      backup_schedules = [
+        {
+          vault_id       = "vault-12345678-1234-1234-1234-123456789012"
+          retention_days = 3
+          schedule_config = {
+            frequency = "DAILY"
+            daily_config = {
+              time_of_day_hour     = 2
+              time_of_day_minutes  = 0
+              start_window_minutes = 240
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 # Example: Weekly backup policy
 resource "eon_backup_policy" "weekly_backup" {
   name    = "Weekly Production Backup"

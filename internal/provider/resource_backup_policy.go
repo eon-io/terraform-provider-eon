@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -54,6 +55,7 @@ type ResourceSelectorModel struct {
 }
 
 type StandardPlanModel struct {
+	ResourceTypes    types.List   `tfsdk:"resource_types"`
 	BackupSchedules  types.List   `tfsdk:"backup_schedules"`
 	ScheduleTimezone types.String `tfsdk:"schedule_timezone"`
 }
@@ -395,6 +397,13 @@ func (r *BackupPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 						MarkdownDescription: "Standard backup plan configuration",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
+							"resource_types": schema.ListAttribute{
+								MarkdownDescription: "Resource types this standard plan is scoped to (for example 'AWS_RDS'). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.",
+								Optional:            true,
+								Computed:            true,
+								ElementType:         types.StringType,
+								PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+							},
 							"schedule_timezone": schema.StringAttribute{
 								MarkdownDescription: "Time zone applied to every schedule window on this policy (mirrors the console's \"Schedules are in\" setting): 'UTC' runs windows at a fixed UTC hour; 'RESOURCE' runs them at the same local hour in each resource's own region time zone. Defaults to 'UTC' when omitted.",
 								Optional:            true,
@@ -688,6 +697,14 @@ func (r *BackupPolicyResource) Create(ctx context.Context, req resource.CreateRe
 
 		standardPlan := externalEonSdkAPI.NewStandardBackupPolicyPlan(backupSchedules)
 		applyScheduleTimezone(standardPlan, standardPlanModel.ScheduleTimezone)
+		resourceTypes, rtDiags := standardPlanResourceTypes(ctx, standardPlanModel.ResourceTypes)
+		if rtDiags.HasError() {
+			resp.Diagnostics.Append(rtDiags...)
+			return
+		}
+		if resourceTypes != nil {
+			standardPlan.SetResourceTypes(resourceTypes)
+		}
 		backupPlan.SetStandardPlan(*standardPlan)
 
 	case "HIGH_FREQUENCY":
@@ -1034,6 +1051,14 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 
 		standardPlan := externalEonSdkAPI.NewStandardBackupPolicyPlan(backupSchedules)
 		applyScheduleTimezone(standardPlan, standardPlanModel.ScheduleTimezone)
+		resourceTypes, rtDiags := standardPlanResourceTypes(ctx, standardPlanModel.ResourceTypes)
+		if rtDiags.HasError() {
+			resp.Diagnostics.Append(rtDiags...)
+			return
+		}
+		if resourceTypes != nil {
+			standardPlan.SetResourceTypes(resourceTypes)
+		}
 		backupPlan.SetStandardPlan(*standardPlan)
 
 	case "HIGH_FREQUENCY":
@@ -1494,6 +1519,21 @@ func (scheduleTimezoneValidator) ValidateString(_ context.Context, req validator
 
 // applyScheduleTimezone sets the plan-level schedule time zone when the config provides one.
 // An empty value leaves the SDK default (UTC) so existing policies keep their historical behavior.
+// standardPlanResourceTypes returns nil when the attribute is null or unknown so the API keeps the
+// saved scope, and a non-nil (possibly empty) slice when configured so an empty list clears it.
+func standardPlanResourceTypes(ctx context.Context, list types.List) ([]externalEonSdkAPI.ResourceType, diag.Diagnostics) {
+	if list.IsNull() || list.IsUnknown() {
+		return nil, nil
+	}
+	var values []string
+	diags := list.ElementsAs(ctx, &values, false)
+	resourceTypes := make([]externalEonSdkAPI.ResourceType, 0, len(values))
+	for _, v := range values {
+		resourceTypes = append(resourceTypes, externalEonSdkAPI.ResourceType(v))
+	}
+	return resourceTypes, diags
+}
+
 func applyScheduleTimezone(plan *externalEonSdkAPI.StandardBackupPolicyPlan, tz types.String) {
 	if v := tz.ValueString(); v != "" {
 		plan.SetScheduleTimezone(externalEonSdkAPI.ScheduleTimezone(v))

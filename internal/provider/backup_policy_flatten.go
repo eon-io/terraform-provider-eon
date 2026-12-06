@@ -820,7 +820,17 @@ func flattenStandardPlan(
 		return types.ObjectNull(t.AttrTypes), diags
 	}
 
-	present := map[string]attr.Value{"backup_schedules": scheduleList}
+	resourceTypes := make([]attr.Value, 0, len(plan.ResourceTypes))
+	for _, resourceType := range plan.ResourceTypes {
+		resourceTypes = append(resourceTypes, types.StringValue(string(resourceType)))
+	}
+	resourceTypeList, listDiags := types.ListValue(types.StringType, resourceTypes)
+	diags.Append(listDiags...)
+	if diags.HasError() {
+		return types.ObjectNull(t.AttrTypes), diags
+	}
+
+	present := map[string]attr.Value{"backup_schedules": scheduleList, "resource_types": resourceTypeList}
 	if timezone := flattenScheduleTimezone(plan.ScheduleTimezone, priorString(prior, "schedule_timezone")); !timezone.IsNull() {
 		present["schedule_timezone"] = timezone
 	}
