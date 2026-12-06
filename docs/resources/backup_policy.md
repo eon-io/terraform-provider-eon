@@ -58,6 +58,40 @@ resource "eon_backup_policy" "daily_backup" {
   }
 }
 
+# Example: RDS-scoped standard policy
+# Scoping the plan to a resource type applies that type's minimum retention
+# (for example an account-level 3-day minimum for AWS_RDS). Omit resource_types
+# to keep the policy's existing scope; set it to [] to make it unrestricted.
+resource "eon_backup_policy" "rds_short_retention" {
+  name    = "RDS Short Retention"
+  enabled = true
+
+  resource_selector = {
+    resource_selection_mode = "ALL"
+  }
+
+  backup_plan = {
+    backup_policy_type = "STANDARD"
+    standard_plan = {
+      resource_types = ["AWS_RDS"]
+      backup_schedules = [
+        {
+          vault_id       = "vault-12345678-1234-1234-1234-123456789012"
+          retention_days = 3
+          schedule_config = {
+            frequency = "DAILY"
+            daily_config = {
+              time_of_day_hour     = 2
+              time_of_day_minutes  = 0
+              start_window_minutes = 240
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 # Example: Weekly backup policy
 resource "eon_backup_policy" "weekly_backup" {
   name    = "Weekly Production Backup"
@@ -947,6 +981,7 @@ Required:
 
 Optional:
 
+- `resource_types` (List of String) Resource types this standard plan is scoped to (for example 'AWS_RDS'; validated against the SDK resource type enum). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.
 - `schedule_timezone` (String) Time zone applied to every schedule window on this policy (mirrors the console's "Schedules are in" setting): 'UTC' runs windows at a fixed UTC hour; 'RESOURCE' runs them at the same local hour in each resource's own region time zone. Defaults to 'UTC' when omitted.
 
 <a id="nestedatt--backup_plan--standard_plan--backup_schedules"></a>
