@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
+	"time"
 
 	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
 	"github.com/eon-io/terraform-provider-eon/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -23,6 +26,11 @@ import (
 var _ resource.Resource = &VaultResource{}
 var _ resource.ResourceWithImportState = &VaultResource{}
 
+const defaultVaultCreateTimeout = 20 * time.Minute
+
+// vaultStatusPollInterval is a variable so tests can poll faster.
+var vaultStatusPollInterval = 5 * time.Second
+
 func NewVaultResource() resource.Resource {
 	return &VaultResource{}
 }
@@ -32,23 +40,44 @@ type VaultResource struct {
 }
 
 type VaultResourceModel struct {
-	Id                types.String `tfsdk:"id"`
-	Name              types.String `tfsdk:"name"`
-	Region            types.String `tfsdk:"region"`
-	CloudProvider     types.String `tfsdk:"cloud_provider"`
-	AwsKmsKeyArn      types.String `tfsdk:"aws_kms_key_arn"`
-	VaultAccountId    types.String `tfsdk:"vault_account_id"`
-	ProviderAccountId types.String `tfsdk:"provider_account_id"`
-	IsManagedByEon    types.Bool   `tfsdk:"is_managed_by_eon"`
-	Labels            types.Set    `tfsdk:"labels"`
-	Tags              types.Map    `tfsdk:"tags"`
+	Id                    types.String   `tfsdk:"id"`
+	Name                  types.String   `tfsdk:"name"`
+	Region                types.String   `tfsdk:"region"`
+	CloudProvider         types.String   `tfsdk:"cloud_provider"`
+	AwsKmsKeyArn          types.String   `tfsdk:"aws_kms_key_arn"`
+	VaultAccountId        types.String   `tfsdk:"vault_account_id"`
+	ProviderAccountId     types.String   `tfsdk:"provider_account_id"`
+	IsManagedByEon        types.Bool     `tfsdk:"is_managed_by_eon"`
+	Labels                types.Set      `tfsdk:"labels"`
+	Tags                  types.Map      `tfsdk:"tags"`
+	Status                types.String   `tfsdk:"status"`
+	CreationFailureReason types.String   `tfsdk:"creation_failure_reason"`
+	Timeouts              timeouts.Value `tfsdk:"timeouts"`
+}
+
+// nullVaultTimeouts is the typed null value of the timeouts block, for a model that is not built from a plan.
+func nullVaultTimeouts() timeouts.Value {
+	return timeouts.Value{Object: types.ObjectNull(map[string]attr.Type{"create": types.StringType})}
+}
+
+// setStatusFromVault copies the vault status and creation failure reason. The API sends UNSPECIFIED, or no value,
+// when a field does not apply (for example the failure reason of an active vault), so both become null.
+func (m *VaultResourceModel) setStatusFromVault(vault *externalEonSdkAPI.BackupVault) {
+	m.Status = types.StringNull()
+	if status, ok := vault.GetStatusOk(); ok && *status != externalEonSdkAPI.VAULT_STATUS_UNSPECIFIED {
+		m.Status = types.StringValue(string(*status))
+	}
+
+	m.CreationFailureReason = types.StringNull()
+	if reason, ok := vault.GetCreationFailureReasonOk(); ok && *reason != externalEonSdkAPI.BACKUP_VAULT_CREATION_FAILURE_REASON_UNSPECIFIED {
+		m.CreationFailureReason = types.StringValue(string(*reason))
+	}
 }
 
 // VaultUserInput contains only user-configurable fields for vault creation.
 // When you add a field here, you MUST handle it in:
 //   - ToUserInput() method (extraction from model)
 //   - ToCreateRequest() method (building API request)
-//   - MatchesVault() method (validation) - and add to test
 type VaultUserInput struct {
 	Name          string
 	Region        string
@@ -125,58 +154,13 @@ func (input *VaultUserInput) ToCreateRequest() (*externalEonSdkAPI.CreateVaultRe
 	return createReq, nil
 }
 
-// MatchesVault validates that this user input matches an existing vault.
-// If you add a field to VaultUserInput, you MUST add validation here.
-func (input *VaultUserInput) MatchesVault(vault *externalEonSdkAPI.BackupVault) (bool, string) {
-	if vault.Name != input.Name {
-		return false, fmt.Sprintf("name mismatch: existing vault is named '%s', but you requested '%s'",
-			vault.Name, input.Name)
-	}
-
-	if string(vault.VaultAttributes.CloudProvider) != input.CloudProvider {
-		return false, fmt.Sprintf("cloud provider mismatch: existing=%s, requested=%s",
-			vault.VaultAttributes.CloudProvider, input.CloudProvider)
-	}
-
-	if vault.Region != input.Region {
-		return false, fmt.Sprintf("region mismatch: existing=%s, requested=%s",
-			vault.Region, input.Region)
-	}
-
-	if input.AwsKmsKeyArn != nil {
-		var existingKms string
-		if vault.VaultAttributes.Aws.IsSet() {
-			if awsConfig := vault.VaultAttributes.Aws.Get(); awsConfig.EncryptionKey != nil {
-				existingKms = *awsConfig.EncryptionKey
-			}
-		}
-
-		if existingKms != *input.AwsKmsKeyArn {
-			return false, fmt.Sprintf("AWS KMS key mismatch: existing=%s, requested=%s",
-				existingKms, *input.AwsKmsKeyArn)
-		}
-	}
-
-	if input.Tags != nil {
-		if !maps.Equal(input.Tags, vault.GetTags()) {
-			return false, fmt.Sprintf("tags mismatch: existing=%v, requested=%v",
-				vault.GetTags(), input.Tags)
-		}
-	} else if !labelsEqual(input.Labels, vault.GetLabels()) {
-		return false, fmt.Sprintf("labels mismatch: existing=%v, requested=%v",
-			vault.GetLabels(), input.Labels)
-	}
-
-	return true, ""
-}
-
 func (r *VaultResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_vault"
 }
 
 func (r *VaultResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Creates and manages a backup vault for storing Eon backups. **Note**: Vaults are permanent and cannot be deleted. Running `terraform destroy` will only remove the vault from Terraform state; the actual vault will continue to exist in Eon permanently.",
+		MarkdownDescription: "Creates and manages a backup vault for storing Eon backups. Create waits until the vault is active. **Note**: `terraform destroy` removes the vault from Terraform state only. To delete the vault, use the Eon console.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -233,6 +217,18 @@ func (r *VaultResource) Schema(ctx context.Context, req resource.SchemaRequest, 
 				Computed:            true,
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
+			// No UseStateForUnknown on the two status attributes: the status can change between plan and apply.
+			"status": schema.StringAttribute{
+				MarkdownDescription: "Vault status, for example `CREATING`, `ACTIVE` or `CREATION_FAILED`.",
+				Computed:            true,
+			},
+			"creation_failure_reason": schema.StringAttribute{
+				MarkdownDescription: "Reason why the vault creation failed. Set only when `status` is `CREATION_FAILED`.",
+				Computed:            true,
+			},
+		},
+		Blocks: map[string]schema.Block{
+			"timeouts": timeouts.Block(ctx, timeouts.Opts{Create: true}),
 		},
 	}
 }
@@ -275,136 +271,125 @@ func (r *VaultResource) Create(ctx context.Context, req resource.CreateRequest, 
 		"has_cmk":        userInput.AwsKmsKeyArn != nil,
 	})
 
-	vault, err := r.client.CreateVault(ctx, *createReq)
-	if err != nil {
-		var apiErr *client.APIError
-		isAlreadyExists := errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict
-
-		// If not a "already exists" error, fail immediately
-		if !isAlreadyExists {
-			resp.Diagnostics.AddError(
-				"Failed to Create Vault",
-				fmt.Sprintf("Unable to create vault: %s", err))
-			return
-		}
-
-		// Vault already exists - try to auto-import
-		tflog.Warn(ctx, "Vault creation returned 'already exists', attempting to find and import", map[string]interface{}{
-			"name":   userInput.Name,
-			"region": userInput.Region,
-		})
-
-		existingVault, findErr := r.findEonManagedVault(ctx,
-			userInput.Region,
-			userInput.CloudProvider)
-
-		if findErr != nil {
-			resp.Diagnostics.AddError(
-				"Vault Already Exists",
-				fmt.Sprintf("An Eon-managed vault for cloud provider '%s' in region '%s' already exists, but could not be retrieved for automatic import.\n\n"+
-					"To resolve this, you can:\n"+
-					"1. Manually import the existing vault using: terraform import eon_vault.<resource_name> <vault_id>\n"+
-					"2. Choose a different region or cloud provider in your configuration\n\n"+
-					"Note: Only one Eon-managed vault is allowed per (cloud provider + region + cloud account) combination.\n\n"+
-					"Original error: %s\n"+
-					"Lookup error: %s",
-					userInput.CloudProvider,
-					userInput.Region,
-					err.Error(),
-					findErr.Error()),
-			)
-			return
-		}
-
-		// Validate that the existing vault matches the requested configuration
-		matches, mismatchReason := userInput.MatchesVault(existingVault)
-		if !matches {
-			resp.Diagnostics.AddError(
-				"Vault Configuration Mismatch",
-				fmt.Sprintf("An Eon-managed vault for cloud provider '%s' in region '%s' already exists (ID: %s, Name: '%s'), "+
-					"but its configuration doesn't match your request.\n\n"+
-					"Mismatch: %s\n\n"+
-					"Existing vault details:\n"+
-					"  Name: %s\n"+
-					"  Cloud Account: %s\n\n"+
-					"To resolve this, you can:\n"+
-					"1. Update your Terraform configuration to match the existing vault (name: '%s')\n"+
-					"2. Import the existing vault: terraform import eon_vault.<resource_name> %s\n"+
-					"3. Choose a different region or cloud provider\n\n"+
-					"Note: Only one Eon-managed vault is allowed per (cloud provider + region + cloud account) combination.",
-					existingVault.VaultAttributes.CloudProvider,
-					existingVault.Region,
-					existingVault.Id,
-					existingVault.Name,
-					mismatchReason,
-					existingVault.Name,
-					existingVault.ProviderAccountId,
-					existingVault.Name,
-					existingVault.Id),
-			)
-			return
-		}
-
-		// Configuration matches - automatically import the vault
-		resp.Diagnostics.AddWarning(
-			"Vault Already Exists - Automatically Imported",
-			fmt.Sprintf("An Eon-managed vault for cloud provider '%s' in region '%s' already exists.\n\n"+
-				"Vault details:\n"+
-				"  ID: %s\n"+
-				"  Name: %s\n"+
-				"  Cloud Account: %s\n\n"+
-				"The existing vault matches your configuration and has been automatically imported into Terraform state. "+
-				"This is expected behavior for permanent resources like vaults.\n\n"+
-				"Note: Only one Eon-managed vault is allowed per (cloud provider + region + cloud account) combination.",
-				existingVault.VaultAttributes.CloudProvider,
-				existingVault.Region,
-				existingVault.Id,
-				existingVault.Name,
-				existingVault.ProviderAccountId),
-		)
-
-		tflog.Info(ctx, "Successfully imported existing vault", map[string]interface{}{
-			"id":     existingVault.Id,
-			"name":   existingVault.Name,
-			"region": existingVault.Region,
-		})
-
-		vault = existingVault
-	} else {
-		tflog.Info(ctx, "Successfully created new vault", map[string]interface{}{
-			"id":     vault.Id,
-			"name":   vault.Name,
-			"region": vault.Region,
-		})
+	createTimeout, diags := data.Timeouts.Create(ctx, defaultVaultCreateTimeout)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
-	// Populate state from response (works for both create and import)
-	data.Id = types.StringValue(vault.Id)
-	data.VaultAccountId = types.StringValue(vault.VaultAccountId)
-	data.ProviderAccountId = types.StringValue(vault.ProviderAccountId)
-	data.IsManagedByEon = types.BoolValue(vault.IsManagedByEon)
+	vault, err := r.client.CreateVault(ctx, *createReq)
+	if err != nil {
+		detail := fmt.Sprintf("Unable to create vault: %s", err)
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+			detail += "\n\nTo manage an existing vault with Terraform, import it with 'terraform import' or an import block."
+		}
+		resp.Diagnostics.AddError("Failed to Create Vault", detail)
+		return
+	}
 
-	// Extract encryption key from response if present
+	tflog.Info(ctx, "Created vault", map[string]interface{}{
+		"id":     vault.Id,
+		"name":   vault.Name,
+		"region": vault.Region,
+		"status": vault.GetStatus(),
+	})
+
+	// Save the vault in state before the wait, so that Terraform keeps its ID when the wait fails.
+	data.setFromCreatedVault(vault)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	vault, timedOut := r.waitWhileCreating(ctx, vault, createTimeout)
+	data.setFromCreatedVault(vault)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(vaultCreateResultDiagnostics(vault, timedOut, createTimeout)...)
+}
+
+// setFromCreatedVault sets the computed fields from a create or get answer.
+func (m *VaultResourceModel) setFromCreatedVault(vault *externalEonSdkAPI.BackupVault) {
+	m.Id = types.StringValue(vault.Id)
+	m.VaultAccountId = types.StringValue(vault.VaultAccountId)
+	m.ProviderAccountId = types.StringValue(vault.ProviderAccountId)
+	m.IsManagedByEon = types.BoolValue(vault.IsManagedByEon)
+
 	if vault.VaultAttributes.Aws.IsSet() {
 		awsConfig := vault.VaultAttributes.Aws.Get()
 		if awsConfig.EncryptionKey != nil {
-			data.AwsKmsKeyArn = types.StringValue(*awsConfig.EncryptionKey)
+			m.AwsKmsKeyArn = types.StringValue(*awsConfig.EncryptionKey)
 		} else {
-			data.AwsKmsKeyArn = types.StringNull()
+			m.AwsKmsKeyArn = types.StringNull()
 		}
 	}
 
-	data.Labels = labelsToState(vault.GetLabels(), data.Labels)
-	data.Tags = tagsToState(vault.GetTags(), data.Tags)
+	m.Labels = labelsToState(vault.GetLabels(), m.Labels)
+	m.Tags = tagsToState(vault.GetTags(), m.Tags)
+	m.setStatusFromVault(vault)
+}
 
-	tflog.Debug(ctx, "Vault state updated", map[string]interface{}{
-		"id":                  data.Id.ValueString(),
-		"vault_account_id":    data.VaultAccountId.ValueString(),
-		"provider_account_id": data.ProviderAccountId.ValueString(),
-		"is_managed_by_eon":   data.IsManagedByEon.ValueBool(),
-	})
+// waitWhileCreating reads the vault until its status is no longer CREATING or the timeout ends. It returns the last
+// vault it read and true when the timeout ended first. A failed read is retried: an error here would taint the
+// resource, and because destroy only removes it from state, the replacement would create a second vault.
+func (r *VaultResource) waitWhileCreating(ctx context.Context, vault *externalEonSdkAPI.BackupVault, timeout time.Duration) (*externalEonSdkAPI.BackupVault, bool) {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	for vault.GetStatus() == externalEonSdkAPI.VAULT_STATUS_CREATING {
+		select {
+		case <-waitCtx.Done():
+			return vault, true
+		case <-time.After(vaultStatusPollInterval):
+		}
+
+		latest, err := r.client.GetVault(waitCtx, vault.Id)
+		if err != nil {
+			tflog.Warn(ctx, "Unable to read vault status, trying again", map[string]interface{}{
+				"id":    vault.Id,
+				"error": err.Error(),
+			})
+			continue
+		}
+		vault = latest
+	}
+
+	return vault, false
+}
+
+// vaultCreateResultDiagnostics turns the vault status after the wait into diagnostics. Only CREATION_FAILED is an
+// error, so Terraform taints only a vault that can never become active. An absent or UNSPECIFIED status counts as
+// active, for servers that do not send a status.
+func vaultCreateResultDiagnostics(vault *externalEonSdkAPI.BackupVault, timedOut bool, timeout time.Duration) diag.Diagnostics {
+	var diags diag.Diagnostics
+	status := vault.GetStatus()
+
+	switch {
+	case timedOut:
+		diags.AddWarning(
+			"Vault Not Active Yet",
+			fmt.Sprintf("Vault '%s' (ID: %s) is not active after %s. Its status is %s. "+
+				"Terraform saved the vault in state. Run 'terraform apply' or 'terraform refresh' later to read its status.",
+				vault.Name, vault.Id, timeout, status))
+	case status == externalEonSdkAPI.VAULT_STATUS_CREATION_FAILED:
+		diags.AddError(
+			"Vault Creation Failed",
+			fmt.Sprintf("Eon could not create vault '%s' (ID: %s).\n"+
+				"Reason: %s\n"+
+				"Message: %s\n\n"+
+				"Terraform marked this resource as tainted, so the next apply creates a new vault. "+
+				"Delete the failed vault in the Eon console. "+
+				"To keep this vault in state instead, run 'terraform untaint' with the resource address.",
+				vault.Name, vault.Id, vault.GetCreationFailureReason(), vault.GetCreationErrorMessage()))
+	case status == "" || status == externalEonSdkAPI.VAULT_STATUS_UNSPECIFIED || status == externalEonSdkAPI.VAULT_STATUS_ACTIVE:
+	default:
+		diags.AddWarning(
+			"Unexpected Vault Status",
+			fmt.Sprintf("Vault '%s' (ID: %s) has status %s after create. Terraform saved the vault in state.",
+				vault.Name, vault.Id, status))
+	}
+
+	return diags
 }
 
 func (r *VaultResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -443,6 +428,7 @@ func (r *VaultResource) Read(ctx context.Context, req resource.ReadRequest, resp
 
 	data.Labels = labelsToState(vault.GetLabels(), data.Labels)
 	data.Tags = tagsToState(vault.GetTags(), data.Tags)
+	data.setStatusFromVault(vault)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -491,11 +477,16 @@ func (r *VaultResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		plan.Name = types.StringValue(vault.Name)
 		plan.Labels = labelsToState(vault.GetLabels(), plan.Labels)
 		plan.Tags = tagsToState(vault.GetTags(), plan.Tags)
+		plan.setStatusFromVault(vault)
 
 		tflog.Debug(ctx, "Vault name updated", map[string]interface{}{
 			"id":   state.Id.ValueString(),
 			"name": vault.Name,
 		})
+	} else {
+		// Without an API call (for example when only timeouts changed), keep the status that the last read saw.
+		plan.Status = state.Status
+		plan.CreationFailureReason = state.CreationFailureReason
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -509,22 +500,19 @@ func (r *VaultResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		return
 	}
 
-	// Vaults are permanent and cannot be deleted - remove from state only
+	// The public API has no vault delete, so destroy removes the vault from state only.
 	resp.Diagnostics.AddWarning(
 		"Vault Not Deleted",
-		fmt.Sprintf("The vault '%s' (ID: %s) has been removed from Terraform state but still exists in Eon. Vaults are permanent and cannot be deleted via API, Terraform, or console.",
+		fmt.Sprintf("Terraform removed vault '%s' (ID: %s) from its state only. The vault still exists in Eon. If you do not need it, delete it in the Eon console.",
 			data.Name.ValueString(),
 			data.Id.ValueString()),
 	)
 
-	tflog.Warn(ctx, "Removing vault from Terraform state only - vaults are permanent", map[string]interface{}{
+	tflog.Warn(ctx, "Removing vault from Terraform state only", map[string]interface{}{
 		"id":   data.Id.ValueString(),
 		"name": data.Name.ValueString(),
-		"note": "The actual vault will continue to exist in Eon permanently. Vaults cannot be deleted.",
+		"note": "The vault still exists in Eon. Delete it in the Eon console if it is not needed.",
 	})
-
-	// The vault is automatically removed from state when this function completes successfully
-	// No API call is made - deletion is not supported
 }
 
 func (r *VaultResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -562,6 +550,8 @@ func (r *VaultResource) ImportState(ctx context.Context, req resource.ImportStat
 
 	data.Labels = labelsToSet(vault.GetLabels())
 	data.Tags = tagsToState(vault.GetTags(), types.MapNull(types.StringType))
+	data.setStatusFromVault(vault)
+	data.Timeouts = nullVaultTimeouts()
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 
@@ -570,39 +560,4 @@ func (r *VaultResource) ImportState(ctx context.Context, req resource.ImportStat
 		"name":   data.Name.ValueString(),
 		"region": data.Region.ValueString(),
 	})
-}
-
-// findEonManagedVault searches for an Eon-managed vault with the specified region and cloud provider
-// Note: Only one Eon-managed vault can exist per (region + cloud provider + provider account ID) combination
-func (r *VaultResource) findEonManagedVault(
-	ctx context.Context,
-	region string,
-	cloudProvider string,
-) (*externalEonSdkAPI.BackupVault, error) {
-	tflog.Debug(ctx, "Searching for Eon-managed vault", map[string]interface{}{
-		"region":         region,
-		"cloud_provider": cloudProvider,
-	})
-
-	vaults, err := r.client.ListVaults(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list vaults: %w", err)
-	}
-
-	for _, vault := range vaults {
-		if vault.Region == region &&
-			string(vault.VaultAttributes.CloudProvider) == cloudProvider &&
-			vault.IsManagedByEon {
-			tflog.Debug(ctx, "Found existing Eon-managed vault", map[string]interface{}{
-				"id":                  vault.Id,
-				"name":                vault.Name,
-				"region":              vault.Region,
-				"cloud_provider":      vault.VaultAttributes.CloudProvider,
-				"provider_account_id": vault.ProviderAccountId,
-			})
-			return &vault, nil
-		}
-	}
-
-	return nil, fmt.Errorf("no Eon-managed vault found for region=%s cloud_provider=%s", region, cloudProvider)
 }

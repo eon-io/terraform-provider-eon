@@ -80,8 +80,6 @@ type fakeEonServer struct {
 
 	controls             map[string]*externalEonSdkAPI.BackupPostureControl
 	backupPolicies       map[string]*externalEonSdkAPI.BackupPolicy
-	vaults               map[string]*externalEonSdkAPI.BackupVault
-	vaultCreateConflict  bool
 	idps                 map[string]*externalEonSdkAPI.Idp
 	permissions          []externalEonSdkAPI.Permission
 	resources            map[string]*externalEonSdkAPI.InventoryResource
@@ -103,6 +101,7 @@ type fakeEonServer struct {
 	awsVpcs              map[string]*externalEonSdkAPI.ListAwsVpcsResponse
 	encryptionKeys       map[string]*externalEonSdkAPI.EncryptionKeys
 	encryptionKeyQueries []string
+	vaults               fakeVaults
 	nextID               int
 }
 
@@ -112,7 +111,6 @@ func newFakeEonServer(t *testing.T) *fakeEonServer {
 		projectID:            testAccProjectID,
 		controls:             make(map[string]*externalEonSdkAPI.BackupPostureControl),
 		backupPolicies:       make(map[string]*externalEonSdkAPI.BackupPolicy),
-		vaults:               make(map[string]*externalEonSdkAPI.BackupVault),
 		idps:                 make(map[string]*externalEonSdkAPI.Idp),
 		permissions:          []externalEonSdkAPI.Permission{},
 		resources:            make(map[string]*externalEonSdkAPI.InventoryResource),

@@ -32,6 +32,7 @@ func TestVaultResourceModel_StateSetRequiresTypedLabels(t *testing.T) {
 			IsManagedByEon:    types.BoolValue(false),
 			Labels:            labels,
 			Tags:              tagsToState(nil, types.MapNull(types.StringType)),
+			Timeouts:          nullVaultTimeouts(),
 		}
 	}
 

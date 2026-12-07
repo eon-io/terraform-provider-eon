@@ -11,6 +11,9 @@ import (
 func newClient(cfg ClientConfig, refresher TokenRefresher) (*EonClient, error) {
 	config := externalEonSdkAPI.NewConfiguration()
 	config.Servers = []externalEonSdkAPI.ServerConfiguration{{URL: cfg.Endpoint}}
+	if cfg.UserAgent != "" {
+		config.UserAgent = cfg.UserAgent
+	}
 
 	// Apply any additional default headers from configuration
 	if cfg.DefaultHeaders != nil {

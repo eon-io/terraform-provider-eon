@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	externalEonSdkAPI "github.com/eon-io/eon-sdk-go"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -150,8 +149,8 @@ func TestValidateTag(t *testing.T) {
 	}
 }
 
-// vaultConfig builds a vault configuration that sets only the given tags and labels.
-func vaultConfig(t *testing.T, tags types.Map, labels types.Set) tfsdk.Config {
+// tagsTestVaultConfig builds a vault configuration that sets only the given tags and labels.
+func tagsTestVaultConfig(t *testing.T, tags types.Map, labels types.Set) tfsdk.Config {
 	t.Helper()
 	ctx := context.Background()
 	var schemaResp resource.SchemaResponse
@@ -163,6 +162,7 @@ func vaultConfig(t *testing.T, tags types.Map, labels types.Set) tfsdk.Config {
 		Id: types.StringNull(), Name: types.StringValue("v"), Region: types.StringValue("us-east-1"),
 		CloudProvider: types.StringValue("AWS"), AwsKmsKeyArn: types.StringNull(), VaultAccountId: types.StringNull(),
 		ProviderAccountId: types.StringNull(), IsManagedByEon: types.BoolNull(), Labels: labels, Tags: tags,
+		Status: types.StringNull(), CreationFailureReason: types.StringNull(), Timeouts: nullVaultTimeouts(),
 	}
 	if diags := state.Set(ctx, &model); diags.HasError() {
 		t.Fatalf("building config: %v", diags)
@@ -174,7 +174,7 @@ func vaultConfig(t *testing.T, tags types.Map, labels types.Set) tfsdk.Config {
 func TestTagsValidator(t *testing.T) {
 	ctx := context.Background()
 	validate := func(tags types.Map, labels types.Set) []string {
-		req := validator.MapRequest{Path: path.Root("tags"), ConfigValue: tags, Config: vaultConfig(t, tags, labels)}
+		req := validator.MapRequest{Path: path.Root("tags"), ConfigValue: tags, Config: tagsTestVaultConfig(t, tags, labels)}
 		var resp validator.MapResponse
 		tagsValidator{}.ValidateMap(ctx, req, &resp)
 		var details []string
@@ -230,10 +230,4 @@ func TestVaultUserInput_TagsWinOverLabels(t *testing.T) {
 		t.Fatalf("create request tags = %v, labels = %v; want labels only", req.GetTags(), req.GetLabels())
 	}
 
-	vault := &externalEonSdkAPI.BackupVault{Name: "v", Region: "us-east-1", VaultAttributes: externalEonSdkAPI.VaultProviderAttributes{CloudProvider: externalEonSdkAPI.AWS}}
-	vault.SetTags(map[string]string{"legacy": "kept"})
-	vault.Labels = []string{"legacy"}
-	if matches, reason := input.MatchesVault(vault); !matches {
-		t.Fatalf("labels-only input should match the vault's tag keys: %s", reason)
-	}
 }

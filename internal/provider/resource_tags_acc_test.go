@@ -145,18 +145,16 @@ func TestAccVault_Tags(t *testing.T) {
 	server := newFakeEonServer(t)
 	resourceName := "eon_vault.test"
 	config := func(metadata string) string { return server.providerConfig() + tagsVaultConfig(metadata) }
-	stored := func(id string) map[string]string {
-		vault, _ := server.Vault(id)
-		return vault.GetTags()
-	}
+	stored := server.vaultTags
 
 	steps := tagsTestSteps(resourceName, config, stored)
 	steps = append(steps,
 		resource.TestStep{Config: config(`  tags = { env = "prod", team = "" }`)},
 		resource.TestStep{
-			ResourceName:      resourceName,
-			ImportState:       true,
-			ImportStateVerify: true,
+			ResourceName:            resourceName,
+			ImportState:             true,
+			ImportStateVerify:       true,
+			ImportStateVerifyIgnore: []string{"timeouts"},
 		},
 		resource.TestStep{
 			Config: config(`  tags = { env = "prod", team = "" }`) + `
@@ -199,51 +197,14 @@ func TestAccVault_TagsDrift(t *testing.T) {
 				},
 			},
 			{
-				PreConfig: func() {
-					vault, _ := server.Vault(vaultID)
-					fakeSetVaultTags(&vault, map[string]string{"env": "prod", "extra": "x"})
-					server.AddVault(&vault)
-				},
+				PreConfig:          func() { server.setVaultTags(vaultID, map[string]string{"env": "prod", "extra": "x"}) },
 				Config:             config(`  tags = { env = "prod" }`),
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
 			},
 			{
 				Config: config(``),
-				Check: checkStoredTags(resourceName, func(id string) map[string]string {
-					vault, _ := server.Vault(id)
-					return vault.GetTags()
-				}, nil),
-			},
-		},
-	})
-}
-
-// TestAccVault_TagsAutoImport checks that creating a vault that already exists imports it when its
-// tags match the configuration.
-func TestAccVault_TagsAutoImport(t *testing.T) {
-	testAccPreCheck(t)
-
-	server := newFakeEonServer(t)
-	existing := externalEonSdkAPI.NewBackupVault("vault-existing", "vault-account", "provider-account", "tagged vault", "us-east-1", true,
-		externalEonSdkAPI.VaultProviderAttributes{CloudProvider: externalEonSdkAPI.AWS})
-	fakeSetVaultTags(existing, map[string]string{"env": "prod"})
-	server.AddVault(existing)
-	server.RejectVaultCreate()
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{
-				Config:      server.providerConfig() + tagsVaultConfig(`  tags = { env = "dev" }`),
-				ExpectError: regexp.MustCompile(`tags mismatch`),
-			},
-			{
-				Config: server.providerConfig() + tagsVaultConfig(`  tags = { env = "prod" }`),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("eon_vault.test", "id", "vault-existing"),
-					resource.TestCheckResourceAttr("eon_vault.test", "tags.env", "prod"),
-				),
+				Check:  checkStoredTags(resourceName, server.vaultTags, nil),
 			},
 		},
 	})

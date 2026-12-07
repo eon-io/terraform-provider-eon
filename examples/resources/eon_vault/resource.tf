@@ -5,6 +5,17 @@ resource "eon_vault" "production_us_east" {
   cloud_provider = "AWS"
 }
 
+# Example: Wait up to 30 minutes for the vault to become active (the default is 20 minutes)
+resource "eon_vault" "production_us_east_2" {
+  name           = "Production US East 2"
+  region         = "us-east-2"
+  cloud_provider = "AWS"
+
+  timeouts {
+    create = "30m"
+  }
+}
+
 # Example: Create an AWS vault with customer-managed KMS key
 resource "eon_vault" "production_eu_central_cmk" {
   name            = "Production EU Central with CMK"
@@ -63,14 +74,9 @@ output "multi_region_vault_ids" {
   }
 }
 
-# IMPORTANT: Vaults are permanent and cannot be deleted.
-# Running 'terraform destroy' will only remove vaults from Terraform state.
-# The actual vaults will continue to exist in Eon permanently.
-#
-# IDEMPOTENT CREATION:
-# If you try to create a vault that already exists (for example, after terraform destroy),
-# the provider automatically imports it if the configuration matches.
-# You'll see a warning message confirming the automatic import.
-#
-# This makes vault management safe and prevents errors when re-applying configurations.
-
+# NOTES:
+# - Create waits until the vault is active. If the vault creation fails, the apply fails and Terraform marks
+#   the vault as tainted. If the wait time ends first, Terraform saves the vault and shows a warning.
+# - 'terraform destroy' removes a vault from Terraform state only. To delete the vault, use the Eon console.
+# - Each apply creates a new vault for a resource that is not in state. To manage an existing vault,
+#   import it with 'terraform import' or an import block.
