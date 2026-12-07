@@ -154,6 +154,7 @@ func (p *EonProvider) Configure(ctx context.Context, req provider.ConfigureReque
 		ClientSecret:   clientSecret,
 		ProjectID:      projectId,
 		DefaultHeaders: parseDefaultHeaders(os.Getenv("EON_DEFAULT_HEADERS")),
+		UserAgent:      "terraform-provider-eon/" + p.version,
 	}
 
 	eonClient, err := p.clientFactory(cfg)
