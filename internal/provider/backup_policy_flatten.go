@@ -264,7 +264,8 @@ func flattenBackupPolicy(
 	data.Id = types.StringValue(policy.Id)
 	data.Name = types.StringValue(policy.Name)
 	data.Enabled = types.BoolValue(policy.Enabled)
-	data.Labels = labelsToSet(policy.GetLabels())
+	data.Labels = labelsToState(policy.GetLabels(), data.Labels)
+	data.Tags = tagsToState(policy.GetTags(), data.Tags)
 	data.ResourceSelector = selector
 	data.BackupPlan = plan
 

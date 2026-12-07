@@ -80,6 +80,8 @@ type fakeEonServer struct {
 
 	controls             map[string]*externalEonSdkAPI.BackupPostureControl
 	backupPolicies       map[string]*externalEonSdkAPI.BackupPolicy
+	vaults               map[string]*externalEonSdkAPI.BackupVault
+	vaultCreateConflict  bool
 	idps                 map[string]*externalEonSdkAPI.Idp
 	permissions          []externalEonSdkAPI.Permission
 	resources            map[string]*externalEonSdkAPI.InventoryResource
@@ -110,6 +112,7 @@ func newFakeEonServer(t *testing.T) *fakeEonServer {
 		projectID:            testAccProjectID,
 		controls:             make(map[string]*externalEonSdkAPI.BackupPostureControl),
 		backupPolicies:       make(map[string]*externalEonSdkAPI.BackupPolicy),
+		vaults:               make(map[string]*externalEonSdkAPI.BackupVault),
 		idps:                 make(map[string]*externalEonSdkAPI.Idp),
 		permissions:          []externalEonSdkAPI.Permission{},
 		resources:            make(map[string]*externalEonSdkAPI.InventoryResource),
@@ -332,10 +335,17 @@ func (f *fakeEonServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if f.handleVaults(w, r, path) {
+		return
+	}
+
 	policiesPrefix := fmt.Sprintf("/v1/projects/%s/backup-policies", f.projectID)
 	switch {
 	case r.Method == http.MethodPost && path == policiesPrefix:
 		f.handleCreateBackupPolicy(w, r)
+		return
+	case r.Method == http.MethodPost && path == policiesPrefix+"/list":
+		f.handleListBackupPolicies(w)
 		return
 	case strings.HasPrefix(path, policiesPrefix+"/"):
 		id := strings.TrimPrefix(path, policiesPrefix+"/")
@@ -1542,8 +1552,13 @@ func (f *fakeEonServer) handleCreateBackupPolicy(w http.ResponseWriter, r *http.
 	defer f.mu.Unlock()
 	id := fmt.Sprintf("bp-%d", f.nextID)
 	f.nextID++
+	tags, err := fakeResolveTags(req.GetLabels(), req.Tags, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	policy := externalEonSdkAPI.NewBackupPolicy(id, req.GetName(), req.GetEnabled(), req.ResourceSelector, req.BackupPlan)
-	policy.SetLabels(req.GetLabels())
+	fakeSetPolicyTags(policy, tags)
 	f.backupPolicies[id] = policy
 	writeJSON(w, http.StatusOK, map[string]interface{}{"backupPolicy": policy})
 }
@@ -1573,11 +1588,17 @@ func (f *fakeEonServer) handleUpdateBackupPolicy(w http.ResponseWriter, r *http.
 		http.Error(w, "{\"message\":\"not found\"}", http.StatusNotFound)
 		return
 	}
+	// A strict PUT: omitting both tags and labels clears the tags.
+	tags, err := fakeResolveTags(req.GetLabels(), req.Tags, policy.GetTags())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	policy.Name = req.GetName()
 	policy.Enabled = req.GetEnabled()
 	policy.ResourceSelector = req.ResourceSelector
 	policy.BackupPlan = req.BackupPlan
-	policy.SetLabels(req.GetLabels())
+	fakeSetPolicyTags(policy, tags)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"backupPolicy": policy})
 }
 

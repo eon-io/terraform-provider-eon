@@ -26,6 +26,7 @@ import (
 
 var _ resource.Resource = &BackupPolicyResource{}
 var _ resource.ResourceWithImportState = &BackupPolicyResource{}
+var _ resource.ResourceWithModifyPlan = &BackupPolicyResource{}
 
 func NewBackupPolicyResource() resource.Resource {
 	return &BackupPolicyResource{}
@@ -44,6 +45,7 @@ type BackupPolicyResourceModel struct {
 	CreatedAt        types.String `tfsdk:"created_at"`
 	UpdatedAt        types.String `tfsdk:"updated_at"`
 	Labels           types.Set    `tfsdk:"labels"`
+	Tags             types.Map    `tfsdk:"tags"`
 }
 
 type ResourceSelectorModel struct {
@@ -264,10 +266,21 @@ func (r *BackupPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 				MarkdownDescription: "Whether the backup policy is enabled",
 				Required:            true,
 			},
-			"labels": schema.SetAttribute{
-				MarkdownDescription: "User-defined metadata labels, used for filtering and search only. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources.",
+			"tags": schema.MapAttribute{
+				MarkdownDescription: fmt.Sprintf(tagsAttributeDescription, "backup policy") + " Removing `tags` from the configuration removes all tags from the policy.",
 				Optional:            true,
+				Computed:            true,
 				ElementType:         types.StringType,
+				Validators:          []validator.Map{tagsValidator{}},
+				PlanModifiers:       []planmodifier.Map{tagsFromLabelsPlanModifier{}},
+			},
+			"labels": schema.SetAttribute{
+				MarkdownDescription: labelsAttributeDescription,
+				DeprecationMessage:  labelsDeprecationMessage,
+				Optional:            true,
+				Computed:            true,
+				ElementType:         types.StringType,
+				PlanModifiers:       []planmodifier.Set{labelsFromTagsPlanModifier{}},
 			},
 			"resource_selector": schema.SingleNestedAttribute{
 				MarkdownDescription: "Resource selector configuration",
@@ -826,7 +839,14 @@ func (r *BackupPolicyResource) Create(ctx context.Context, req resource.CreateRe
 		createReq.SetEnabled(enabled)
 	}
 
-	if labels := labelsFromSet(data.Labels); len(labels) > 0 {
+	tags, labels, diags := configuredMetadata(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if len(tags) > 0 {
+		createReq.SetTags(tags)
+	} else if len(labels) > 0 {
 		createReq.SetLabels(labels)
 	}
 
@@ -843,7 +863,8 @@ func (r *BackupPolicyResource) Create(ctx context.Context, req resource.CreateRe
 
 	data.Id = types.StringValue(policy.Id)
 	data.Name = types.StringValue(policy.Name)
-	data.Labels = labelsToSet(policy.GetLabels())
+	data.Labels = labelsToState(policy.GetLabels(), data.Labels)
+	data.Tags = tagsToState(policy.GetTags(), data.Tags)
 	data.Enabled = types.BoolValue(policy.Enabled)
 	data.CreatedAt = types.StringValue(time.Now().Format(time.RFC3339))
 	data.UpdatedAt = types.StringValue(time.Now().Format(time.RFC3339))
@@ -890,6 +911,18 @@ func (r *BackupPolicyResource) Read(ctx context.Context, req resource.ReadReques
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// ModifyPlan marks updated_at unknown whenever the plan changes the policy. Terraform marks it unknown
+// only when the configuration changes, so a change that comes from a plan modifier alone (such as
+// removing tags from the configuration, which plans tags and labels as null) would otherwise keep the
+// old timestamp in the plan and fail with an inconsistent result after apply.
+func (r *BackupPolicyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || resp.Plan.Raw.IsNull() || resp.Plan.Raw.Equal(req.State.Raw) {
+		return
+	}
+
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("updated_at"), types.StringUnknown())...)
 }
 
 // schemaObjectType exposes the resource schema as an object type so the refresh path can read the
@@ -1172,8 +1205,18 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 		updateReq.SetEnabled(enabled)
 	}
 
-	// Always sent, so removing every label from the configuration clears them server-side.
-	updateReq.SetLabels(labelsFromSet(plan.Labels))
+	// updateBackupPolicy is a strict PUT: omitting tags and labels clears the tags. Tags are always sent
+	// unless the deprecated labels are configured, so the result matches the plan.
+	tags, labels, diags := configuredMetadata(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if tags != nil {
+		updateReq.SetTags(tags)
+	} else {
+		updateReq.SetLabels(labels)
+	}
 
 	tflog.Debug(ctx, "Updating backup policy", map[string]interface{}{
 		"name":    plan.Name.ValueString(),
@@ -1191,7 +1234,8 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 
 	plan.Id = types.StringValue(updatedPolicy.Id)
 	plan.Name = types.StringValue(updatedPolicy.Name)
-	plan.Labels = labelsToSet(updatedPolicy.GetLabels())
+	plan.Labels = labelsToState(updatedPolicy.GetLabels(), plan.Labels)
+	plan.Tags = tagsToState(updatedPolicy.GetTags(), plan.Tags)
 	plan.Enabled = types.BoolValue(updatedPolicy.Enabled)
 	plan.CreatedAt = state.CreatedAt
 	if plan.CreatedAt.IsNull() || plan.CreatedAt.IsUnknown() {

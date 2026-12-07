@@ -11,8 +11,12 @@ resource "eon_backup_policy" "daily_backup" {
   name    = "Daily Production Backup"
   enabled = true
 
-  # Metadata labels are for filtering and search only; they don't affect what gets backed up.
-  labels = ["production", "tier-1"]
+  # Key-value tags are for filtering, search and reporting only; they don't affect what gets backed up.
+  # (The resource_selector below selects resources by their cloud tags; that is a different feature.)
+  tags = {
+    environment = "production"
+    tier        = "1"
+  }
 
   resource_selector = {
     resource_selection_mode = "ALL"

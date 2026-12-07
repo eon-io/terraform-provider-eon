@@ -31,6 +31,7 @@ func TestVaultResourceModel_StateSetRequiresTypedLabels(t *testing.T) {
 			ProviderAccountId: types.StringValue("b"),
 			IsManagedByEon:    types.BoolValue(false),
 			Labels:            labels,
+			Tags:              tagsToState(nil, types.MapNull(types.StringType)),
 		}
 	}
 

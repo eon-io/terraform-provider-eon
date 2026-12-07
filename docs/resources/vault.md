@@ -28,12 +28,19 @@ resource "eon_vault" "production_eu_central_cmk" {
   aws_kms_key_arn = "arn:aws:kms:eu-central-1:123456789012:key/12345678-1234-1234-1234-123456789012"
 }
 
-# Example: Create a vault with metadata labels for filtering and search
-resource "eon_vault" "production_labelled" {
+# Example: Create a vault with key-value tags for filtering, search and reporting.
+# Tags don't affect backup behavior, access control, or the tags Eon sets on your cloud resources.
+# A tag value can be empty. Removing `tags` from the configuration removes all tags from the vault.
+resource "eon_vault" "production_tagged" {
   name           = "Production US West 2"
   region         = "us-west-2"
   cloud_provider = "AWS"
-  labels         = ["production", "tier-1"]
+
+  tags = {
+    environment = "production"
+    tier        = "1"
+    cost-center = "platform"
+  }
 }
 
 # Example: Create vaults in multiple regions using for_each
@@ -95,7 +102,8 @@ output "multi_region_vault_ids" {
 ### Optional
 
 - `aws_kms_key_arn` (String) ARN of the AWS KMS customer-managed key (CMK) for encryption. If omitted, Eon uses its own managed encryption key. **Only applicable for AWS vaults.**
-- `labels` (Set of String) User-defined metadata labels, used for filtering and search only. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources.
+- `labels` (Set of String, Deprecated) **Deprecated**: use `tags`. User-defined metadata labels, used for filtering and search only. When `tags` is set, this attribute holds the sorted tag keys. Conflicts with `tags`.
+- `tags` (Map of String) Key-value tags for the vault, used for filtering, search and reporting. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. Up to 50 tags. A key has 1 to 128 characters and must not start with `eon:`; a value has up to 256 characters. Conflicts with `labels`. Removing `tags` from the configuration removes all tags from the vault.
 
 ### Read-Only
 
