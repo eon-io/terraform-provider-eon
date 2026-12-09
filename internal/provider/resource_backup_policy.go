@@ -893,6 +893,11 @@ func (r *BackupPolicyResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 
+	resp.Diagnostics.Append(r.resolveUnknownBackupPlanValues(ctx, policy.BackupPlan, &data.BackupPlan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	data.Id = types.StringValue(policy.Id)
 	data.Name = types.StringValue(policy.Name)
 	data.Labels = labelsToState(policy.GetLabels(), data.Labels)
@@ -968,7 +973,8 @@ func (r *BackupPolicyResource) ModifyPlan(ctx context.Context, req resource.Modi
 
 // planS3ScopeForS3OnlyTier leaves standard_plan.resource_types unknown when an unscoped STANDARD policy
 // moves to an S3-only tier: Eon then scopes the policy to AWS_S3, so the empty list UseStateForUnknown
-// copies from state would fail the apply as an inconsistent result.
+// copies from state would fail the apply as an inconsistent result. A tier not yet known at plan time
+// counts too, because the final plan made once it resolves may not turn a known scope unknown.
 func planS3ScopeForS3OnlyTier(ctx context.Context, config tfsdk.Config, plan *tfsdk.Plan) diag.Diagnostics {
 	var diags diag.Diagnostics
 	standardPlanPath := path.Root("backup_plan").AtName("standard_plan")
@@ -985,14 +991,57 @@ func planS3ScopeForS3OnlyTier(ctx context.Context, config tfsdk.Config, plan *tf
 		return diags
 	}
 
-	s3OnlyTier := tier.ValueString() == string(externalEonSdkAPI.VAULT_STORAGE_TIER_COLD) ||
+	mayBeS3OnlyTier := tier.IsUnknown() ||
+		tier.ValueString() == string(externalEonSdkAPI.VAULT_STORAGE_TIER_COLD) ||
 		tier.ValueString() == string(externalEonSdkAPI.VAULT_STORAGE_TIER_FROM_SOURCE_STORAGE_CLASS)
-	if policyType.ValueString() != "STANDARD" || !s3OnlyTier || !configured.IsNull() ||
+	if policyType.ValueString() != "STANDARD" || !mayBeS3OnlyTier || !configured.IsNull() ||
 		planned.IsNull() || planned.IsUnknown() || len(planned.Elements()) > 0 {
 		return diags
 	}
 
 	diags.Append(plan.SetAttribute(ctx, standardPlanPath.AtName("resource_types"), types.ListUnknown(types.StringType))...)
+	return diags
+}
+
+// resolveUnknownBackupPlanValues replaces the backup plan values the plan left for the provider to compute
+// (such as the vault storage tier and the standard plan's resource scope) with what Eon saved, since state
+// may not hold unknown values after apply. Known values keep their planned form, for example
+// interval_hours rather than the minutes Eon reports.
+func (r *BackupPolicyResource) resolveUnknownBackupPlanValues(
+	ctx context.Context,
+	saved externalEonSdkAPI.BackupPolicyPlan,
+	planned *types.Object,
+) diag.Diagnostics {
+	var diags diag.Diagnostics
+
+	schemaType, ok := r.schemaObjectType(ctx)
+	if !ok {
+		diags.AddError("Backup Policy Apply Failed", "Cannot read the backup policy schema")
+		return diags
+	}
+	planType, typeDiags := nestedObjectType(schemaType, "backup_plan")
+	diags.Append(typeDiags...)
+	if diags.HasError() {
+		return diags
+	}
+
+	savedPlan, flattenDiags := flattenBackupPlan(ctx, planType, saved, *planned)
+	diags.Append(flattenDiags...)
+	if diags.HasError() {
+		return diags
+	}
+
+	resolved, resolveDiags := fillUnknownValues(ctx, *planned, savedPlan)
+	diags.Append(resolveDiags...)
+	if diags.HasError() {
+		return diags
+	}
+	resolvedPlan, ok := resolved.(types.Object)
+	if !ok {
+		diags.AddError("Backup Policy Apply Failed", fmt.Sprintf("Resolved backup_plan is %T, expected an object", resolved))
+		return diags
+	}
+	*planned = resolvedPlan
 	return diags
 }
 
@@ -1314,6 +1363,11 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 			"Error updating backup policy",
 			"Could not update backup policy, unexpected error: "+err.Error(),
 		)
+		return
+	}
+
+	resp.Diagnostics.Append(r.resolveUnknownBackupPlanValues(ctx, updatedPolicy.BackupPlan, &plan.BackupPlan)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 

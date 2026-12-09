@@ -137,20 +137,24 @@ func TestPlanS3ScopeForS3OnlyTier(t *testing.T) {
 	tests := []struct {
 		name            string
 		policyType      string
-		tier            string
+		tier            types.String
 		configuredTypes types.List
 		plannedTypes    types.List
 		wantUnknown     bool
 	}{
-		{name: "unscoped policy moving to cold", policyType: "STANDARD", tier: "COLD", configuredTypes: null, plannedTypes: empty, wantUnknown: true},
+		{name: "unscoped policy moving to cold", policyType: "STANDARD", tier: types.StringValue("COLD"), configuredTypes: null, plannedTypes: empty, wantUnknown: true},
 		{
-			name: "unscoped policy moving to source storage class", policyType: "STANDARD", tier: "FROM_SOURCE_STORAGE_CLASS",
+			name: "unscoped policy moving to source storage class", policyType: "STANDARD", tier: types.StringValue("FROM_SOURCE_STORAGE_CLASS"),
 			configuredTypes: null, plannedTypes: empty, wantUnknown: true,
 		},
-		{name: "standard tier keeps the planned scope", policyType: "STANDARD", tier: "STANDARD", configuredTypes: null, plannedTypes: empty},
-		{name: "explicit empty scope is the user's choice", policyType: "STANDARD", tier: "COLD", configuredTypes: empty, plannedTypes: empty},
-		{name: "scoped policy keeps its scope", policyType: "STANDARD", tier: "COLD", configuredTypes: null, plannedTypes: rds},
-		{name: "PITR is never scoped by the tier", policyType: "PITR", tier: "COLD", configuredTypes: null, plannedTypes: empty},
+		{
+			name: "tier not known until apply", policyType: "STANDARD", tier: types.StringUnknown(),
+			configuredTypes: null, plannedTypes: empty, wantUnknown: true,
+		},
+		{name: "standard tier keeps the planned scope", policyType: "STANDARD", tier: types.StringValue("STANDARD"), configuredTypes: null, plannedTypes: empty},
+		{name: "explicit empty scope is the user's choice", policyType: "STANDARD", tier: types.StringValue("COLD"), configuredTypes: empty, plannedTypes: empty},
+		{name: "scoped policy keeps its scope", policyType: "STANDARD", tier: types.StringValue("COLD"), configuredTypes: null, plannedTypes: rds},
+		{name: "PITR is never scoped by the tier", policyType: "PITR", tier: types.StringValue("COLD"), configuredTypes: null, plannedTypes: empty},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,7 +179,7 @@ func TestPlanS3ScopeForS3OnlyTier(t *testing.T) {
 	t.Run("plan without a standard plan is left alone", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		plan := s3ScopeTestPlan(t, "HIGH_FREQUENCY", "", null)
+		plan := s3ScopeTestPlan(t, "HIGH_FREQUENCY", types.StringNull(), null)
 		require.False(t, plan.SetAttribute(ctx, path.Root("backup_plan").AtName("standard_plan"), types.ObjectNull(
 			standardPlanObjectType(t).AttrTypes)).HasError())
 		before := plan.Raw.Copy()
@@ -186,7 +190,7 @@ func TestPlanS3ScopeForS3OnlyTier(t *testing.T) {
 }
 
 // s3ScopeTestPlan builds a backup policy plan that sets only the attributes planS3ScopeForS3OnlyTier reads.
-func s3ScopeTestPlan(t *testing.T, policyType, tier string, resourceTypes types.List) tfsdk.Plan {
+func s3ScopeTestPlan(t *testing.T, policyType string, tier types.String, resourceTypes types.List) tfsdk.Plan {
 	t.Helper()
 	ctx := context.Background()
 
@@ -196,8 +200,8 @@ func s3ScopeTestPlan(t *testing.T, policyType, tier string, resourceTypes types.
 
 	standardPlan := path.Root("backup_plan").AtName("standard_plan")
 	require.False(t, plan.SetAttribute(ctx, path.Root("backup_plan").AtName("backup_policy_type"), types.StringValue(policyType)).HasError())
-	if tier != "" {
-		require.False(t, plan.SetAttribute(ctx, standardPlan.AtName("vault_storage_tier"), types.StringValue(tier)).HasError())
+	if !tier.IsNull() {
+		require.False(t, plan.SetAttribute(ctx, standardPlan.AtName("vault_storage_tier"), tier).HasError())
 	}
 	require.False(t, plan.SetAttribute(ctx, standardPlan.AtName("resource_types"), resourceTypes).HasError())
 	return plan
@@ -218,4 +222,105 @@ func objectWith(t *testing.T, objectType types.ObjectType, name string, value at
 	object, diags := objectValue(objectType, map[string]attr.Value{name: value})
 	require.False(t, diags.HasError(), diags)
 	return object
+}
+
+func TestResolveUnknownBackupPlanValues(t *testing.T) {
+	t.Parallel()
+
+	planType, diags := nestedObjectType(policySchemaType(t), "backup_plan")
+	require.False(t, diags.HasError())
+
+	tests := []struct {
+		name         string
+		savedTier    *externalEonSdkAPI.VaultStorageTier
+		savedScope   []externalEonSdkAPI.ResourceType
+		plannedTier  types.String
+		plannedScope types.List
+		wantTier     types.String
+		wantScope    types.List
+	}{
+		{
+			name:      "create without a tier records the default Eon saved",
+			savedTier: tierPtr(externalEonSdkAPI.VAULT_STORAGE_TIER_STANDARD), savedScope: []externalEonSdkAPI.ResourceType{"AWS_S3"},
+			plannedTier: types.StringUnknown(), plannedScope: s3List(),
+			wantTier: types.StringValue("STANDARD"), wantScope: s3List(),
+		},
+		{
+			name:      "update to cold records the AWS_S3 scope Eon applied",
+			savedTier: tierPtr(externalEonSdkAPI.VAULT_STORAGE_TIER_COLD), savedScope: []externalEonSdkAPI.ResourceType{"AWS_S3"},
+			plannedTier: types.StringValue("COLD"), plannedScope: types.ListUnknown(types.StringType),
+			wantTier: types.StringValue("COLD"), wantScope: s3List(),
+		},
+		{
+			name:        "no reported tier resolves an unknown tier to null",
+			plannedTier: types.StringUnknown(), plannedScope: types.ListValueMust(types.StringType, []attr.Value{}),
+			wantTier: types.StringNull(), wantScope: types.ListValueMust(types.StringType, []attr.Value{}),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+
+			saved := standardPolicy(dailyScheduleConfig(2, 0)).BackupPlan
+			standard := saved.StandardPlan.Get()
+			standard.VaultStorageTier = tt.savedTier
+			standard.ResourceTypes = tt.savedScope
+			// A known planned value wins over what Eon reports, so retention stays as planned.
+			standard.BackupSchedules[0].BackupRetentionDays = 31
+
+			planned, diags := flattenBackupPlan(ctx, planType, standardPolicy(dailyScheduleConfig(2, 0)).BackupPlan, types.ObjectNull(planType.AttrTypes))
+			require.False(t, diags.HasError(), diags)
+			planned = withStandardPlanValues(t, planType, planned, map[string]attr.Value{
+				"vault_storage_tier": tt.plannedTier,
+				"resource_types":     tt.plannedScope,
+			})
+
+			require.False(t, (&BackupPolicyResource{}).resolveUnknownBackupPlanValues(ctx, saved, &planned).HasError())
+
+			assert.Equal(t, tt.wantTier, nestedValue(t, planned, "standard_plan", "vault_storage_tier"))
+			assert.Equal(t, tt.wantScope, nestedValue(t, planned, "standard_plan", "resource_types"))
+			assert.Equal(t, types.Int64Value(30), nestedValue(t, planned, "standard_plan", "backup_schedules", "retention_days"))
+		})
+	}
+}
+
+func TestFillUnknownValuesListLengthMismatch(t *testing.T) {
+	t.Parallel()
+
+	planned := types.ListValueMust(types.StringType, []attr.Value{types.StringUnknown()})
+	saved := types.ListValueMust(types.StringType, []attr.Value{types.StringValue("a"), types.StringValue("b")})
+	got, diags := fillUnknownValues(context.Background(), planned, saved)
+	require.False(t, diags.HasError(), diags)
+	assert.Equal(t, types.ListValueMust(types.StringType, []attr.Value{types.StringNull()}), got)
+}
+
+func tierPtr(tier externalEonSdkAPI.VaultStorageTier) *externalEonSdkAPI.VaultStorageTier {
+	return &tier
+}
+
+func s3List() types.List {
+	return types.ListValueMust(types.StringType, []attr.Value{types.StringValue("AWS_S3")})
+}
+
+// withStandardPlanValues returns plan with the given standard_plan attributes replaced.
+func withStandardPlanValues(t *testing.T, planType types.ObjectType, plan types.Object, values map[string]attr.Value) types.Object {
+	t.Helper()
+
+	standard, ok := plan.Attributes()["standard_plan"].(types.Object)
+	require.True(t, ok)
+	standardAttrs := standard.Attributes()
+	for name, value := range values {
+		standardAttrs[name] = value
+	}
+	standardType, diags := nestedObjectType(planType, "standard_plan")
+	require.False(t, diags.HasError())
+	updatedStandard, diags := types.ObjectValue(standardType.AttrTypes, standardAttrs)
+	require.False(t, diags.HasError(), diags)
+
+	planAttrs := plan.Attributes()
+	planAttrs["standard_plan"] = updatedStandard
+	updated, diags := types.ObjectValue(planType.AttrTypes, planAttrs)
+	require.False(t, diags.HasError(), diags)
+	return updated
 }

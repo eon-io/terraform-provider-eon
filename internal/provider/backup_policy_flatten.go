@@ -1198,6 +1198,73 @@ func flattenHighFrequencyPlan(
 	return object, diags
 }
 
+// fillUnknownValues returns planned with each unknown value replaced by the value at the same place in
+// saved, or by a typed null when saved has none there. Lists are matched element by element only when
+// both have the same length, since a different length means the elements do not line up.
+func fillUnknownValues(ctx context.Context, planned, saved attr.Value) (attr.Value, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	if planned.IsUnknown() {
+		if saved == nil || saved.IsUnknown() {
+			nullValue, err := nullOf(planned.Type(ctx))
+			if err != nil {
+				diags.AddError("Backup Policy Apply Failed", err.Error())
+				return planned, diags
+			}
+			return nullValue, diags
+		}
+		return saved, diags
+	}
+	if planned.IsNull() {
+		return planned, diags
+	}
+
+	switch typed := planned.(type) {
+	case types.Object:
+		savedAttrs := map[string]attr.Value{}
+		if savedObject, ok := saved.(types.Object); ok && !savedObject.IsNull() && !savedObject.IsUnknown() {
+			savedAttrs = savedObject.Attributes()
+		}
+		values := make(map[string]attr.Value, len(typed.Attributes()))
+		for name, value := range typed.Attributes() {
+			resolved, valueDiags := fillUnknownValues(ctx, value, savedAttrs[name])
+			diags.Append(valueDiags...)
+			values[name] = resolved
+		}
+		if diags.HasError() {
+			return planned, diags
+		}
+		object, objectDiags := types.ObjectValue(typed.AttributeTypes(ctx), values)
+		diags.Append(objectDiags...)
+		return object, diags
+
+	case types.List:
+		var savedElements []attr.Value
+		if savedList, ok := saved.(types.List); ok && !savedList.IsNull() && !savedList.IsUnknown() {
+			savedElements = savedList.Elements()
+		}
+		elements := typed.Elements()
+		values := make([]attr.Value, 0, len(elements))
+		for index, element := range elements {
+			var savedElement attr.Value
+			if len(savedElements) == len(elements) {
+				savedElement = savedElements[index]
+			}
+			resolved, elementDiags := fillUnknownValues(ctx, element, savedElement)
+			diags.Append(elementDiags...)
+			values = append(values, resolved)
+		}
+		if diags.HasError() {
+			return planned, diags
+		}
+		list, listDiags := types.ListValue(typed.ElementType(ctx), values)
+		diags.Append(listDiags...)
+		return list, diags
+	}
+
+	return planned, diags
+}
+
 // flattenVaultStorageTier falls back to the prior value when Eon reports no tier, which it does for
 // plan types that have none (PITR shares standard_plan), so a refresh does not read as drift.
 func flattenVaultStorageTier(tier *externalEonSdkAPI.VaultStorageTier, prior types.String) types.String {
