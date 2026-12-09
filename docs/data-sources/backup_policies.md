@@ -82,3 +82,4 @@ Read-Only:
 - `resource_exclusion_override` (List of String) List of cloud-provider-assigned resource IDs to exclude from the backup policy, regardless of whether they're included by `resource_selection_mode`.
 - `resource_inclusion_override` (List of String) List of cloud-provider-assigned resource IDs to include in the backup policy, regardless of whether they're excluded by `resource_selection_mode`.
 - `resource_selection_mode` (String) Mode that determines how resources are selected for inclusion in the backup policy. To include or exclude all resources from the policy, set to `ALL` or `NONE`, respectively. For conditional selection, set to `CONDITIONAL`. Possible values: `ALL`, `NONE`, `CONDITIONAL`.
+- `tags` (Map of String) Key-value tags of the backup policy. Null when the policy has no tags.
