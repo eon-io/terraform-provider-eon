@@ -27,7 +27,6 @@ resource "eon_backup_policy" "daily_backup" {
   enabled = true
 
   # Key-value tags are for filtering and search only; they don't affect what gets backed up.
-  # (The resource_selector below selects resources by their cloud tags; that is a different feature.)
   tags = {
     environment = "production"
     tier        = "1"
