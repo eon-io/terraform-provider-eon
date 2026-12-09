@@ -1,3 +1,13 @@
+variable "slack_bot_token" {
+  type      = string
+  sensitive = true
+}
+
+variable "webhook_token" {
+  type      = string
+  sensitive = true
+}
+
 # Post failed backup and restore jobs to a Slack channel
 resource "eon_notification_policy" "slack_failures" {
   name = "Job failures to Slack"
