@@ -27,7 +27,7 @@ const (
 	maxTagValueLength    = 256
 	reservedTagKeyPrefix = "eon:"
 
-	tagsAttributeDescription = "Key-value tags for the %s, used for filtering, search and reporting. " +
+	tagsAttributeDescription = "Key-value tags for the %s, used for filtering and search. " +
 		"They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. " +
 		"Up to 50 tags. A key has 1 to 128 characters and must not start with `eon:`; a value has up to 256 characters. " +
 		"Conflicts with `labels`."
