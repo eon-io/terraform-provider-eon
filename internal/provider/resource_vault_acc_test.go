@@ -3,8 +3,10 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +73,11 @@ func (f *fakeEonServer) handleVaults(w http.ResponseWriter, r *http.Request, pat
 		f.handleCreateVault(w, r)
 	case r.Method == http.MethodPost && path == prefix+"/list":
 		f.vaults.listCalls++
-		writeJSON(w, http.StatusOK, map[string]interface{}{"vaults": []interface{}{}, "totalCount": 0})
+		vaults := make([]externalEonSdkAPI.BackupVault, 0, len(f.vaults.items))
+		for _, id := range slices.Sorted(maps.Keys(f.vaults.items)) {
+			vaults = append(vaults, *f.vaults.items[id])
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"vaults": vaults, "totalCount": len(vaults)})
 	case r.Method == http.MethodGet:
 		f.handleGetVault(w, id)
 	case r.Method == http.MethodPatch:
@@ -94,11 +100,17 @@ func (f *fakeEonServer) handleCreateVault(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	tags, err := fakeResolveTags(req.GetLabels(), req.Tags, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	id := fmt.Sprintf("vault-%d", f.nextID)
 	f.nextID++
 	vault := externalEonSdkAPI.NewBackupVault(id, "vault-account", "123456789012", req.Name, req.Region, true,
 		*externalEonSdkAPI.NewVaultProviderAttributes(req.VaultAttributes.CloudProvider))
-	vault.SetLabels(req.GetLabels())
+	fakeSetVaultTags(vault, tags)
 	if f.vaults.createStatus != "" {
 		vault.SetStatus(f.vaults.createStatus)
 	}
@@ -148,8 +160,16 @@ func (f *fakeEonServer) handleUpdateVault(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A PATCH: a field the request omits is left unchanged, and an empty tags object removes every tag.
+	if req.Tags != nil || len(req.GetLabels()) > 0 {
+		tags, err := fakeResolveTags(req.GetLabels(), req.Tags, vault.GetTags())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fakeSetVaultTags(vault, tags)
+	}
 	vault.Name = req.Name
-	vault.SetLabels(req.GetLabels())
 	if f.vaults.patchStatus != "" {
 		vault.SetStatus(f.vaults.patchStatus)
 	}

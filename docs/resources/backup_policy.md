@@ -26,8 +26,11 @@ resource "eon_backup_policy" "daily_backup" {
   name    = "Daily Production Backup"
   enabled = true
 
-  # Metadata labels are for filtering and search only; they don't affect what gets backed up.
-  labels = ["production", "tier-1"]
+  # Key-value tags are for filtering and search only; they don't affect what gets backed up.
+  tags = {
+    environment = "production"
+    tier        = "1"
+  }
 
   resource_selector = {
     resource_selection_mode = "ALL"
@@ -793,7 +796,8 @@ resource "eon_backup_policy" "google_workspace_backup" {
 
 ### Optional
 
-- `labels` (Set of String) User-defined metadata labels, used for filtering and search only. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources.
+- `labels` (Set of String, Deprecated) **Deprecated**: use `tags`. User-defined metadata labels, used for filtering and search only. When `tags` is set, this attribute holds the sorted tag keys. Conflicts with `tags`.
+- `tags` (Map of String) Key-value tags for the backup policy, used for filtering and search. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. Up to 50 tags. A key has 1 to 128 characters and must not start with `eon:`; a value has up to 256 characters. Conflicts with `labels`. Removing `tags` from the configuration removes all tags from the policy.
 
 ### Read-Only
 

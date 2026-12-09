@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -48,6 +49,7 @@ type VaultResourceModel struct {
 	ProviderAccountId     types.String   `tfsdk:"provider_account_id"`
 	IsManagedByEon        types.Bool     `tfsdk:"is_managed_by_eon"`
 	Labels                types.Set      `tfsdk:"labels"`
+	Tags                  types.Map      `tfsdk:"tags"`
 	Status                types.String   `tfsdk:"status"`
 	CreationFailureReason types.String   `tfsdk:"creation_failure_reason"`
 	Timeouts              timeouts.Value `tfsdk:"timeouts"`
@@ -81,7 +83,9 @@ type VaultUserInput struct {
 	Region        string
 	CloudProvider string
 	AwsKmsKeyArn  *string
-	Labels        []string
+	// Tags is nil when the plan sets no tags; Labels is then the deprecated way to set the tag keys.
+	Tags   map[string]string
+	Labels []string
 }
 
 // ToUserInput extracts user-configurable fields from the Terraform model.
@@ -98,7 +102,13 @@ func (m *VaultResourceModel) ToUserInput() VaultUserInput {
 		input.AwsKmsKeyArn = &kms
 	}
 
-	input.Labels = labelsFromSet(m.Labels)
+	// Configured tags win; otherwise the deprecated labels are used. The plan fills labels with the
+	// tag keys, so they are read only when no tags are set.
+	if tags := tagsFromMap(m.Tags); tags != nil {
+		input.Tags = tags
+	} else {
+		input.Labels = labelsFromSet(m.Labels)
+	}
 
 	return input
 }
@@ -135,7 +145,9 @@ func (input *VaultUserInput) ToCreateRequest() (*externalEonSdkAPI.CreateVaultRe
 		*vaultAttributes,
 	)
 
-	if len(input.Labels) > 0 {
+	if len(input.Tags) > 0 {
+		createReq.SetTags(input.Tags)
+	} else if len(input.Labels) > 0 {
 		createReq.SetLabels(input.Labels)
 	}
 
@@ -184,10 +196,21 @@ func (r *VaultResource) Schema(ctx context.Context, req resource.SchemaRequest, 
 				Computed:            true,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"labels": schema.SetAttribute{
-				MarkdownDescription: "User-defined metadata labels, used for filtering and search only. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources.",
+			"tags": schema.MapAttribute{
+				MarkdownDescription: fmt.Sprintf(tagsAttributeDescription, "vault") + " Removing `tags` from the configuration removes all tags from the vault.",
 				Optional:            true,
+				Computed:            true,
 				ElementType:         types.StringType,
+				Validators:          []validator.Map{tagsValidator{}},
+				PlanModifiers:       []planmodifier.Map{tagsFromLabelsPlanModifier{}},
+			},
+			"labels": schema.SetAttribute{
+				MarkdownDescription: labelsAttributeDescription,
+				DeprecationMessage:  labelsDeprecationMessage,
+				Optional:            true,
+				Computed:            true,
+				ElementType:         types.StringType,
+				PlanModifiers:       []planmodifier.Set{labelsFromTagsPlanModifier{}},
 			},
 			"is_managed_by_eon": schema.BoolAttribute{
 				MarkdownDescription: "Whether the vault is in an Eon-managed vault account.",
@@ -228,6 +251,13 @@ func (r *VaultResource) Create(ctx context.Context, req resource.CreateRequest, 
 	var data VaultResourceModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// The validator skips the tags/labels conflict while either value is unknown; check it again now.
+	_, _, diags := configuredMetadata(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -301,7 +331,8 @@ func (m *VaultResourceModel) setFromCreatedVault(vault *externalEonSdkAPI.Backup
 		}
 	}
 
-	m.Labels = labelsToSet(vault.GetLabels())
+	m.Labels = labelsToState(vault.GetLabels(), m.Labels)
+	m.Tags = tagsToState(vault.GetTags(), m.Tags)
 	m.setStatusFromVault(vault)
 }
 
@@ -402,7 +433,8 @@ func (r *VaultResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		data.AwsKmsKeyArn = types.StringNull()
 	}
 
-	data.Labels = labelsToSet(vault.GetLabels())
+	data.Labels = labelsToState(vault.GetLabels(), data.Labels)
+	data.Tags = tagsToState(vault.GetTags(), data.Tags)
 	data.setStatusFromVault(vault)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -418,10 +450,23 @@ func (r *VaultResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	// Name and labels are the only mutable fields; the rest are marked RequiresReplace.
-	if !plan.Name.Equal(state.Name) || !plan.Labels.Equal(state.Labels) {
+	// Name, tags and labels are the only mutable fields; the rest are marked RequiresReplace.
+	if !plan.Name.Equal(state.Name) || !plan.Tags.Equal(state.Tags) || !plan.Labels.Equal(state.Labels) {
 		updateReq := externalEonSdkAPI.NewUpdateVaultRequest(plan.Name.ValueString())
-		updateReq.SetLabels(labelsFromSet(plan.Labels))
+
+		// updateVault is a PATCH: an omitted field is left unchanged. Tags are therefore always sent
+		// unless the deprecated labels are configured, and an empty map clears them, so removing tags
+		// from the configuration removes them from the vault.
+		tags, labels, diags := plannedMetadata(ctx, req.Config, plan.Tags, plan.Labels)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if tags != nil {
+			updateReq.SetTags(tags)
+		} else {
+			updateReq.SetLabels(labels)
+		}
 
 		tflog.Debug(ctx, "Updating vault name", map[string]interface{}{
 			"id":       state.Id.ValueString(),
@@ -437,7 +482,8 @@ func (r *VaultResource) Update(ctx context.Context, req resource.UpdateRequest, 
 
 		// Update state with the new name from response
 		plan.Name = types.StringValue(vault.Name)
-		plan.Labels = labelsToSet(vault.GetLabels())
+		plan.Labels = labelsToState(vault.GetLabels(), plan.Labels)
+		plan.Tags = tagsToState(vault.GetTags(), plan.Tags)
 		plan.setStatusFromVault(vault)
 
 		tflog.Debug(ctx, "Vault name updated", map[string]interface{}{
@@ -510,6 +556,7 @@ func (r *VaultResource) ImportState(ctx context.Context, req resource.ImportStat
 	}
 
 	data.Labels = labelsToSet(vault.GetLabels())
+	data.Tags = tagsToState(vault.GetTags(), types.MapNull(types.StringType))
 	data.setStatusFromVault(vault)
 	data.Timeouts = nullVaultTimeouts()
 

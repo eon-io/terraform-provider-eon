@@ -24,12 +24,19 @@ resource "eon_vault" "production_eu_central_cmk" {
   aws_kms_key_arn = "arn:aws:kms:eu-central-1:123456789012:key/12345678-1234-1234-1234-123456789012"
 }
 
-# Example: Create a vault with metadata labels for filtering and search
-resource "eon_vault" "production_labelled" {
+# Example: Create a vault with key-value tags for filtering and search.
+# Tags don't affect backup behavior, access control, or the tags Eon sets on your cloud resources.
+# A tag value can be empty. Removing `tags` from the configuration removes all tags from the vault.
+resource "eon_vault" "production_tagged" {
   name           = "Production US West 2"
   region         = "us-west-2"
   cloud_provider = "AWS"
-  labels         = ["production", "tier-1"]
+
+  tags = {
+    environment = "production"
+    tier        = "1"
+    cost-center = "platform"
+  }
 }
 
 # Example: Create vaults in multiple regions using for_each

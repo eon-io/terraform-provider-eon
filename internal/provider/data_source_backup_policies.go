@@ -32,6 +32,7 @@ type BackupPolicyModel struct {
 	ResourceSelectionMode     types.String `tfsdk:"resource_selection_mode"`
 	ResourceInclusionOverride types.List   `tfsdk:"resource_inclusion_override"`
 	ResourceExclusionOverride types.List   `tfsdk:"resource_exclusion_override"`
+	Tags                      types.Map    `tfsdk:"tags"`
 }
 
 func (d *BackupPoliciesDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -74,6 +75,11 @@ func (d *BackupPoliciesDataSource) Schema(ctx context.Context, req datasource.Sc
 						},
 						"resource_exclusion_override": schema.ListAttribute{
 							MarkdownDescription: "List of cloud-provider-assigned resource IDs to exclude from the backup policy, regardless of whether they're included by `resource_selection_mode`.",
+							Computed:            true,
+							ElementType:         types.StringType,
+						},
+						"tags": schema.MapAttribute{
+							MarkdownDescription: "Key-value tags of the backup policy. Null when the policy has no tags.",
 							Computed:            true,
 							ElementType:         types.StringType,
 						},
@@ -143,6 +149,7 @@ func (d *BackupPoliciesDataSource) Read(ctx context.Context, req datasource.Read
 			ResourceSelectionMode:     types.StringValue(string(policy.ResourceSelector.ResourceSelectionMode)),
 			ResourceInclusionOverride: inclusionOverride,
 			ResourceExclusionOverride: exclusionOverride,
+			Tags:                      tagsToState(policy.GetTags(), types.MapNull(types.StringType)),
 		}
 
 		data.Policies = append(data.Policies, policyModel)

@@ -33,6 +33,7 @@ type VaultModel struct {
 	ProviderAccountId types.String `tfsdk:"provider_account_id"`
 	IsManagedByEon    types.Bool   `tfsdk:"is_managed_by_eon"`
 	AwsKmsKeyArn      types.String `tfsdk:"aws_kms_key_arn"`
+	Tags              types.Map    `tfsdk:"tags"`
 }
 
 func (d *VaultsDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -79,6 +80,11 @@ func (d *VaultsDataSource) Schema(ctx context.Context, req datasource.SchemaRequ
 						"aws_kms_key_arn": schema.StringAttribute{
 							MarkdownDescription: "ARN of the AWS customer-managed KMS key for encryption. Empty if using Eon-managed encryption.",
 							Computed:            true,
+						},
+						"tags": schema.MapAttribute{
+							MarkdownDescription: "Key-value tags of the vault. Null when the vault has no tags.",
+							Computed:            true,
+							ElementType:         types.StringType,
 						},
 					},
 				},
@@ -136,6 +142,7 @@ func (d *VaultsDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 			ProviderAccountId: types.StringValue(vault.ProviderAccountId),
 			IsManagedByEon:    types.BoolValue(vault.IsManagedByEon),
 			AwsKmsKeyArn:      awsKmsKeyArn,
+			Tags:              tagsToState(vault.GetTags(), types.MapNull(types.StringType)),
 		}
 
 		data.Vaults = append(data.Vaults, vaultModel)

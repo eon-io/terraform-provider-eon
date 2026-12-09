@@ -68,4 +68,5 @@ Read-Only:
 - `name` (String) Vault display name.
 - `provider_account_id` (String) Cloud provider-assigned ID of the vault account.
 - `region` (String) Region where the vault is hosted.
+- `tags` (Map of String) Key-value tags of the vault. Null when the vault has no tags.
 - `vault_account_id` (String) Eon-assigned ID of the vault account.

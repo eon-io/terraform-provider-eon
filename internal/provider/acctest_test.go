@@ -342,6 +342,9 @@ func (f *fakeEonServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == policiesPrefix:
 		f.handleCreateBackupPolicy(w, r)
 		return
+	case r.Method == http.MethodPost && path == policiesPrefix+"/list":
+		f.handleListBackupPolicies(w)
+		return
 	case strings.HasPrefix(path, policiesPrefix+"/"):
 		id := strings.TrimPrefix(path, policiesPrefix+"/")
 		if id == "" || strings.Contains(id, "/") {
@@ -1547,8 +1550,13 @@ func (f *fakeEonServer) handleCreateBackupPolicy(w http.ResponseWriter, r *http.
 	defer f.mu.Unlock()
 	id := fmt.Sprintf("bp-%d", f.nextID)
 	f.nextID++
+	tags, err := fakeResolveTags(req.GetLabels(), req.Tags, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	policy := externalEonSdkAPI.NewBackupPolicy(id, req.GetName(), req.GetEnabled(), req.ResourceSelector, req.BackupPlan)
-	policy.SetLabels(req.GetLabels())
+	fakeSetPolicyTags(policy, tags)
 	f.backupPolicies[id] = policy
 	writeJSON(w, http.StatusOK, map[string]interface{}{"backupPolicy": policy})
 }
@@ -1578,11 +1586,17 @@ func (f *fakeEonServer) handleUpdateBackupPolicy(w http.ResponseWriter, r *http.
 		http.Error(w, "{\"message\":\"not found\"}", http.StatusNotFound)
 		return
 	}
+	// A strict PUT: omitting both tags and labels clears the tags.
+	tags, err := fakeResolveTags(req.GetLabels(), req.Tags, policy.GetTags())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	policy.Name = req.GetName()
 	policy.Enabled = req.GetEnabled()
 	policy.ResourceSelector = req.ResourceSelector
 	policy.BackupPlan = req.BackupPlan
-	policy.SetLabels(req.GetLabels())
+	fakeSetPolicyTags(policy, tags)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"backupPolicy": policy})
 }
 
