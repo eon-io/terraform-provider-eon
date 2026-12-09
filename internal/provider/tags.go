@@ -111,8 +111,56 @@ func configuredMetadata(ctx context.Context, config tfsdk.Config) (map[string]st
 		return nil, nil, diags
 	}
 
+	if bothMetadataSet(tags, labels) {
+		diags.Append(conflictingMetadataError())
+		return nil, nil, diags
+	}
+
 	tagsToSend, labelsToSend := metadataToWrite(tags, labels)
 	return tagsToSend, labelsToSend, diags
+}
+
+// plannedMetadata returns what an update sends. The configuration says which attribute the user set
+// (tags, or the deprecated labels), and the plan gives the values: with lifecycle.ignore_changes the
+// plan keeps the state value while the configuration still holds the ignored edit, and the update must
+// write what was planned. With neither attribute set, it returns an empty tags map, which clears the tags.
+func plannedMetadata(ctx context.Context, config tfsdk.Config, planTags types.Map, planLabels types.Set) (map[string]string, []string, diag.Diagnostics) {
+	var configTags types.Map
+	var configLabels types.Set
+
+	diags := config.GetAttribute(ctx, path.Root("tags"), &configTags)
+	diags.Append(config.GetAttribute(ctx, path.Root("labels"), &configLabels)...)
+	if diags.HasError() {
+		return nil, nil, diags
+	}
+	if bothMetadataSet(configTags, configLabels) {
+		diags.Append(conflictingMetadataError())
+		return nil, nil, diags
+	}
+
+	if !configLabels.IsNull() {
+		if labels := labelsFromSet(planLabels); len(labels) > 0 {
+			return nil, labels, diags
+		}
+		return map[string]string{}, nil, diags
+	}
+
+	tags := tagsFromMap(planTags)
+	if tags == nil {
+		tags = map[string]string{}
+	}
+	return tags, nil, diags
+}
+
+// bothMetadataSet reports whether tags and labels are both known and set. An unknown value can still
+// resolve to null, so it is not a conflict yet; the check runs again once the values are known.
+func bothMetadataSet(tags types.Map, labels types.Set) bool {
+	return !tags.IsNull() && !tags.IsUnknown() && !labels.IsNull() && !labels.IsUnknown()
+}
+
+func conflictingMetadataError() diag.Diagnostic {
+	return diag.NewAttributeErrorDiagnostic(path.Root("tags"), "Conflicting Attributes",
+		"Set either tags or labels, not both. labels is deprecated: move its values to tags as keys with empty values.")
 }
 
 // validateTag returns why a tag key and value are rejected, or "" when the API accepts them.
@@ -155,9 +203,8 @@ func (tagsValidator) ValidateMap(ctx context.Context, req validator.MapRequest, 
 
 	var labels types.Set
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("labels"), &labels)...)
-	if !labels.IsNull() {
-		resp.Diagnostics.AddAttributeError(req.Path, "Conflicting Attributes",
-			"Set either tags or labels, not both. labels is deprecated: move its values to tags as keys with empty values.")
+	if bothMetadataSet(req.ConfigValue, labels) {
+		resp.Diagnostics.Append(conflictingMetadataError())
 		return
 	}
 
@@ -174,6 +221,11 @@ func (tagsValidator) ValidateMap(ctx context.Context, req validator.MapRequest, 
 	for _, key := range slices.Sorted(maps.Keys(elements)) {
 		value, ok := elements[key].(types.String)
 		if !ok || value.IsUnknown() {
+			continue
+		}
+		if value.IsNull() {
+			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Invalid Tag",
+				fmt.Sprintf("the value of tag %q cannot be null: use an empty string, or remove the key", key))
 			continue
 		}
 		if reason := validateTag(key, value.ValueString()); reason != "" {
@@ -242,7 +294,8 @@ func (tagsFromLabelsPlanModifier) PlanModifyMap(ctx context.Context, req planmod
 		return
 	}
 
-	if labels.IsUnknown() {
+	// A label that is not known yet (for example another resource's ID) can change the tag keys.
+	if labels.IsUnknown() || slices.ContainsFunc(labels.Elements(), attr.Value.IsUnknown) {
 		resp.PlanValue = types.MapUnknown(types.StringType)
 		return
 	}

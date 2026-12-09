@@ -255,6 +255,13 @@ func (r *VaultResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
+	// The validator skips the tags/labels conflict while either value is unknown; check it again now.
+	_, _, diags := configuredMetadata(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	userInput := data.ToUserInput()
 
 	// Build create request
@@ -450,7 +457,7 @@ func (r *VaultResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		// updateVault is a PATCH: an omitted field is left unchanged. Tags are therefore always sent
 		// unless the deprecated labels are configured, and an empty map clears them, so removing tags
 		// from the configuration removes them from the vault.
-		tags, labels, diags := configuredMetadata(ctx, req.Config)
+		tags, labels, diags := plannedMetadata(ctx, req.Config, plan.Tags, plan.Labels)
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return

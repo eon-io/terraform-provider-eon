@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -190,6 +191,17 @@ func TestTagsValidator(t *testing.T) {
 	if errs := validate(tagsMap(map[string]string{"env": "prod"}), labelsToSet([]string{"env"})); len(errs) != 1 || !strings.Contains(errs[0], "not both") {
 		t.Fatalf("tags with labels: %v", errs)
 	}
+	// An unknown value can still resolve to null, so it is not a conflict at plan time.
+	if errs := validate(tagsMap(map[string]string{"env": "prod"}), types.SetUnknown(types.StringType)); len(errs) != 0 {
+		t.Fatalf("tags with unknown labels: %v", errs)
+	}
+	if errs := validate(types.MapUnknown(types.StringType), labelsToSet([]string{"env"})); len(errs) != 0 {
+		t.Fatalf("unknown tags with labels: %v", errs)
+	}
+	nullValue := types.MapValueMust(types.StringType, map[string]attr.Value{"env": types.StringNull()})
+	if errs := validate(nullValue, types.SetNull(types.StringType)); len(errs) != 1 || !strings.Contains(errs[0], "cannot be null") {
+		t.Fatalf("null tag value: %v", errs)
+	}
 	if errs := validate(tagsMap(map[string]string{"eon:a": "", "b": "\x00"}), types.SetNull(types.StringType)); len(errs) != 2 {
 		t.Fatalf("two invalid tags: %v", errs)
 	}
@@ -230,4 +242,58 @@ func TestVaultUserInput_TagsWinOverLabels(t *testing.T) {
 		t.Fatalf("create request tags = %v, labels = %v; want labels only", req.GetTags(), req.GetLabels())
 	}
 
+}
+
+func TestPlannedMetadata(t *testing.T) {
+	ctx := context.Background()
+	noLabels := types.SetNull(types.StringType)
+	noTags := types.MapNull(types.StringType)
+
+	// With ignore_changes, the configuration holds the ignored edit and the plan holds the state value:
+	// the plan wins.
+	config := tagsTestVaultConfig(t, tagsMap(map[string]string{"env": "dev"}), noLabels)
+	tags, labels, diags := plannedMetadata(ctx, config, tagsMap(map[string]string{"env": "prod"}), labelsToSet([]string{"env"}))
+	if diags.HasError() || !maps.Equal(tags, map[string]string{"env": "prod"}) || labels != nil {
+		t.Fatalf("tags mode: tags = %v, labels = %v, diags = %v", tags, labels, diags)
+	}
+
+	config = tagsTestVaultConfig(t, noTags, labelsToSet([]string{"new"}))
+	tags, labels, diags = plannedMetadata(ctx, config, types.MapUnknown(types.StringType), labelsToSet([]string{"old"}))
+	if diags.HasError() || tags != nil || !labelsEqual(labels, []string{"old"}) {
+		t.Fatalf("labels mode: tags = %v, labels = %v, diags = %v", tags, labels, diags)
+	}
+
+	config = tagsTestVaultConfig(t, noTags, noLabels)
+	tags, labels, diags = plannedMetadata(ctx, config, noTags, noLabels)
+	if diags.HasError() || tags == nil || len(tags) != 0 || labels != nil {
+		t.Fatalf("neither set: tags = %v, labels = %v, diags = %v", tags, labels, diags)
+	}
+
+	config = tagsTestVaultConfig(t, tagsMap(map[string]string{"env": "prod"}), labelsToSet([]string{"env"}))
+	if _, _, diags = plannedMetadata(ctx, config, noTags, noLabels); !diags.HasError() {
+		t.Fatal("tags with labels: want a conflict error")
+	}
+}
+
+func TestTagsFromLabelsPlanModifier_UnknownLabel(t *testing.T) {
+	ctx := context.Background()
+	labels := types.SetValueMust(types.StringType, []attr.Value{types.StringValue("env"), types.StringUnknown()})
+	config := tagsTestVaultConfig(t, types.MapNull(types.StringType), labels)
+	stateTags := tagsMap(map[string]string{"env": "prod"})
+	req := planmodifier.MapRequest{
+		Path:        path.Root("tags"),
+		Config:      config,
+		ConfigValue: types.MapNull(types.StringType),
+		Plan:        tfsdk.Plan{Schema: config.Schema, Raw: config.Raw},
+		// The state's labels match the known label, so without the unknown check the plan would keep
+		// the state's tags.
+		State:      tfsdk.State{Schema: config.Schema, Raw: tagsTestVaultConfig(t, stateTags, labelsToSet([]string{"env"})).Raw},
+		StateValue: stateTags,
+		PlanValue:  types.MapNull(types.StringType),
+	}
+	resp := planmodifier.MapResponse{PlanValue: req.PlanValue}
+	tagsFromLabelsPlanModifier{}.PlanModifyMap(ctx, req, &resp)
+	if resp.Diagnostics.HasError() || !resp.PlanValue.IsUnknown() {
+		t.Fatalf("plan = %v, diags = %v; want unknown", resp.PlanValue, resp.Diagnostics)
+	}
 }

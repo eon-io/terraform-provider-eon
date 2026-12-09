@@ -932,16 +932,23 @@ func (r *BackupPolicyResource) Read(ctx context.Context, req resource.ReadReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
-// ModifyPlan marks updated_at unknown whenever the plan changes the policy. Terraform marks it unknown
-// only when the configuration changes, so a change that comes from a plan modifier alone (such as
-// removing tags from the configuration, which plans tags and labels as null) would otherwise keep the
-// old timestamp in the plan and fail with an inconsistent result after apply.
+// ModifyPlan marks updated_at unknown whenever the plan changes the policy, and created_at too when it
+// is null (an imported policy), since Update sets both. Terraform marks computed attributes unknown only
+// when the configuration changes, so a change that comes from a plan modifier alone (such as removing
+// tags from the configuration, which plans tags and labels as null) would otherwise keep the old values
+// in the plan and fail with an inconsistent result after apply.
 func (r *BackupPolicyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || resp.Plan.Raw.IsNull() || resp.Plan.Raw.Equal(req.State.Raw) {
 		return
 	}
 
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("updated_at"), types.StringUnknown())...)
+
+	var createdAt types.String
+	resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("created_at"), &createdAt)...)
+	if createdAt.IsNull() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("created_at"), types.StringUnknown())...)
+	}
 }
 
 // schemaObjectType exposes the resource schema as an object type so the refresh path can read the
@@ -1234,7 +1241,7 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 
 	// updateBackupPolicy is a strict PUT: omitting tags and labels clears the tags. Tags are always sent
 	// unless the deprecated labels are configured, so the result matches the plan.
-	tags, labels, diags := configuredMetadata(ctx, req.Config)
+	tags, labels, diags := plannedMetadata(ctx, req.Config, plan.Tags, plan.Labels)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
