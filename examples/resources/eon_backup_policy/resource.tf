@@ -80,6 +80,43 @@ resource "eon_backup_policy" "rds_short_retention" {
   }
 }
 
+# Example: S3 buckets backed up to the vault's cold tier
+# vault_storage_tier = "COLD" keeps all snapshot data in the cold tier. Use
+# "FROM_SOURCE_STORAGE_CLASS" instead to place each object by its S3 storage class
+# (S3 Standard in the standard tier, infrequent-access classes in the cold tier).
+# Both apply to S3 only, and retention_days must be at least the account's cold-tier
+# minimum retention. Without resource_types, Eon scopes the policy to AWS_S3.
+resource "eon_backup_policy" "s3_cold_tier" {
+  name    = "S3 Cold Tier"
+  enabled = true
+
+  resource_selector = {
+    resource_selection_mode = "ALL"
+  }
+
+  backup_plan = {
+    backup_policy_type = "STANDARD"
+    standard_plan = {
+      resource_types     = ["AWS_S3"]
+      vault_storage_tier = "COLD"
+      backup_schedules = [
+        {
+          vault_id       = "vault-12345678-1234-1234-1234-123456789012"
+          retention_days = 365
+          schedule_config = {
+            frequency = "DAILY"
+            daily_config = {
+              time_of_day_hour     = 2
+              time_of_day_minutes  = 0
+              start_window_minutes = 240
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 # Example: Weekly backup policy
 resource "eon_backup_policy" "weekly_backup" {
   name    = "Weekly Production Backup"
