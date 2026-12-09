@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -61,11 +62,13 @@ type StandardPlanModel struct {
 	ResourceTypes    types.List   `tfsdk:"resource_types"`
 	BackupSchedules  types.List   `tfsdk:"backup_schedules"`
 	ScheduleTimezone types.String `tfsdk:"schedule_timezone"`
+	VaultStorageTier types.String `tfsdk:"vault_storage_tier"`
 }
 
 type HighFrequencyPlanModel struct {
-	ResourceTypes   types.List `tfsdk:"resource_types"`
-	BackupSchedules types.List `tfsdk:"backup_schedules"`
+	ResourceTypes    types.List   `tfsdk:"resource_types"`
+	BackupSchedules  types.List   `tfsdk:"backup_schedules"`
+	VaultStorageTier types.String `tfsdk:"vault_storage_tier"`
 }
 
 type AwsNativePitrPlanModel struct {
@@ -424,6 +427,9 @@ func (r *BackupPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 								Optional:            true,
 								Validators:          []validator.String{scheduleTimezoneValidator{}},
 							},
+							"vault_storage_tier": vaultStorageTierAttribute(
+								" On a policy with no resource_types, 'COLD' and 'FROM_SOURCE_STORAGE_CLASS' scope it to 'AWS_S3'.",
+							),
 							"backup_schedules": schema.ListNestedAttribute{
 								MarkdownDescription: "List of backup schedules",
 								Required:            true,
@@ -455,6 +461,7 @@ func (r *BackupPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 								ElementType:         types.StringType,
 								Required:            true,
 							},
+							"vault_storage_tier": vaultStorageTierAttribute(""),
 							"backup_schedules": schema.ListNestedAttribute{
 								MarkdownDescription: "List of backup schedules",
 								Required:            true,
@@ -712,6 +719,9 @@ func (r *BackupPolicyResource) Create(ctx context.Context, req resource.CreateRe
 
 		standardPlan := externalEonSdkAPI.NewStandardBackupPolicyPlan(backupSchedules)
 		applyScheduleTimezone(standardPlan, standardPlanModel.ScheduleTimezone)
+		if tier, ok := vaultStorageTier(standardPlanModel.VaultStorageTier); ok {
+			standardPlan.SetVaultStorageTier(tier)
+		}
 		resourceTypes, rtDiags := standardPlanResourceTypes(ctx, standardPlanModel.ResourceTypes)
 		if rtDiags.HasError() {
 			resp.Diagnostics.Append(rtDiags...)
@@ -789,6 +799,9 @@ func (r *BackupPolicyResource) Create(ctx context.Context, req resource.CreateRe
 			resourceTypes,
 			backupSchedules,
 		)
+		if tier, ok := vaultStorageTier(highFrequencyPlanModel.VaultStorageTier); ok {
+			highFrequencyPlan.SetVaultStorageTier(tier)
+		}
 		backupPlan.SetHighFrequencyPlan(*highFrequencyPlan)
 
 	case "AWS_NATIVE_PITR":
@@ -949,6 +962,38 @@ func (r *BackupPolicyResource) ModifyPlan(ctx context.Context, req resource.Modi
 	if createdAt.IsNull() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("created_at"), types.StringUnknown())...)
 	}
+
+	resp.Diagnostics.Append(planS3ScopeForS3OnlyTier(ctx, req.Config, &resp.Plan)...)
+}
+
+// planS3ScopeForS3OnlyTier leaves standard_plan.resource_types unknown when an unscoped STANDARD policy
+// moves to an S3-only tier: Eon then scopes the policy to AWS_S3, so the empty list UseStateForUnknown
+// copies from state would fail the apply as an inconsistent result.
+func planS3ScopeForS3OnlyTier(ctx context.Context, config tfsdk.Config, plan *tfsdk.Plan) diag.Diagnostics {
+	var diags diag.Diagnostics
+	standardPlanPath := path.Root("backup_plan").AtName("standard_plan")
+
+	var policyType types.String
+	diags.Append(plan.GetAttribute(ctx, path.Root("backup_plan").AtName("backup_policy_type"), &policyType)...)
+	var tier types.String
+	diags.Append(plan.GetAttribute(ctx, standardPlanPath.AtName("vault_storage_tier"), &tier)...)
+	var configured types.List
+	diags.Append(config.GetAttribute(ctx, standardPlanPath.AtName("resource_types"), &configured)...)
+	var planned types.List
+	diags.Append(plan.GetAttribute(ctx, standardPlanPath.AtName("resource_types"), &planned)...)
+	if diags.HasError() {
+		return diags
+	}
+
+	s3OnlyTier := tier.ValueString() == string(externalEonSdkAPI.VAULT_STORAGE_TIER_COLD) ||
+		tier.ValueString() == string(externalEonSdkAPI.VAULT_STORAGE_TIER_FROM_SOURCE_STORAGE_CLASS)
+	if policyType.ValueString() != "STANDARD" || !s3OnlyTier || !configured.IsNull() ||
+		planned.IsNull() || planned.IsUnknown() || len(planned.Elements()) > 0 {
+		return diags
+	}
+
+	diags.Append(plan.SetAttribute(ctx, standardPlanPath.AtName("resource_types"), types.ListUnknown(types.StringType))...)
+	return diags
 }
 
 // schemaObjectType exposes the resource schema as an object type so the refresh path can read the
@@ -1093,6 +1138,9 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 
 		standardPlan := externalEonSdkAPI.NewStandardBackupPolicyPlan(backupSchedules)
 		applyScheduleTimezone(standardPlan, standardPlanModel.ScheduleTimezone)
+		if tier, ok := vaultStorageTier(standardPlanModel.VaultStorageTier); ok {
+			standardPlan.SetVaultStorageTier(tier)
+		}
 		resourceTypes, rtDiags := standardPlanResourceTypes(ctx, standardPlanModel.ResourceTypes)
 		if rtDiags.HasError() {
 			resp.Diagnostics.Append(rtDiags...)
@@ -1170,6 +1218,9 @@ func (r *BackupPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 			resourceTypes,
 			backupSchedules,
 		)
+		if tier, ok := vaultStorageTier(highFrequencyPlanModel.VaultStorageTier); ok {
+			highFrequencyPlan.SetVaultStorageTier(tier)
+		}
 		backupPlan.SetHighFrequencyPlan(*highFrequencyPlan)
 
 	case "AWS_NATIVE_PITR":
@@ -1620,6 +1671,57 @@ func applyScheduleTimezone(plan *externalEonSdkAPI.StandardBackupPolicyPlan, tz 
 	if v := tz.ValueString(); v != "" {
 		plan.SetScheduleTimezone(externalEonSdkAPI.ScheduleTimezone(v))
 	}
+}
+
+// vaultStorageTierAttribute keeps the state value when the attribute is omitted, because the API keeps
+// a policy's tier when an update leaves it out, and is Computed so import and refresh record the tier
+// Eon reports.
+func vaultStorageTierAttribute(planSpecificDescription string) schema.StringAttribute {
+	return schema.StringAttribute{
+		MarkdownDescription: "Storage tier for this policy's snapshot data in the Eon vault. " +
+			"'STANDARD' keeps all data in the standard tier. 'COLD' keeps all data in the cold tier. " +
+			"'FROM_SOURCE_STORAGE_CLASS' places each S3 object by its source storage class: objects in S3 Standard go to the standard tier; " +
+			"objects in S3 Standard-IA, S3 One Zone-IA and S3 Glacier Instant Retrieval go to the cold tier, and so do objects in " +
+			"S3 Intelligent-Tiering last modified more than 30 days before the backup. " +
+			"'COLD' and 'FROM_SOURCE_STORAGE_CLASS' apply to S3 buckets only, and every schedule's retention_days must be at least " +
+			"the account's cold-tier minimum retention." + planSpecificDescription +
+			" A new policy defaults to 'STANDARD'; when omitted on update, the policy keeps its current tier.",
+		Optional:      true,
+		Computed:      true,
+		PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		Validators:    []validator.String{vaultStorageTierValidator{}},
+	}
+}
+
+// vaultStorageTierValidator rejects values outside the SDK enum at plan time: the enum is
+// x-extensible, so the API does not reject an unknown tier and the policy would silently keep its old one.
+type vaultStorageTierValidator struct{}
+
+func (vaultStorageTierValidator) Description(_ context.Context) string {
+	return fmt.Sprintf("value must be one of: %v", externalEonSdkAPI.AllowedVaultStorageTierEnumValues)
+}
+
+func (v vaultStorageTierValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (vaultStorageTierValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if !slices.Contains(externalEonSdkAPI.AllowedVaultStorageTierEnumValues, externalEonSdkAPI.VaultStorageTier(req.ConfigValue.ValueString())) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid vault_storage_tier",
+			fmt.Sprintf("must be one of %v, got %q", externalEonSdkAPI.AllowedVaultStorageTierEnumValues, req.ConfigValue.ValueString()))
+	}
+}
+
+// vaultStorageTier reports false when the tier is null or unknown so the request omits it and the API
+// keeps the policy's current tier.
+func vaultStorageTier(tier types.String) (externalEonSdkAPI.VaultStorageTier, bool) {
+	if tier.IsNull() || tier.IsUnknown() || tier.ValueString() == "" {
+		return "", false
+	}
+	return externalEonSdkAPI.VaultStorageTier(tier.ValueString()), true
 }
 
 const supportedBackupPolicyTypes = "STANDARD, PITR, HIGH_FREQUENCY, AWS_NATIVE_PITR, AWS_NATIVE_STANDARD, GOOGLE_WORKSPACE"

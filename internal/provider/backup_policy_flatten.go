@@ -831,7 +831,11 @@ func flattenStandardPlan(
 		return types.ObjectNull(t.AttrTypes), diags
 	}
 
-	present := map[string]attr.Value{"backup_schedules": scheduleList, "resource_types": resourceTypeList}
+	present := map[string]attr.Value{
+		"backup_schedules":   scheduleList,
+		"resource_types":     resourceTypeList,
+		"vault_storage_tier": flattenVaultStorageTier(plan.VaultStorageTier, priorString(prior, "vault_storage_tier")),
+	}
 	if timezone := flattenScheduleTimezone(plan.ScheduleTimezone, priorString(prior, "schedule_timezone")); !timezone.IsNull() {
 		present["schedule_timezone"] = timezone
 	}
@@ -1186,11 +1190,24 @@ func flattenHighFrequencyPlan(
 	}
 
 	object, objectDiags := objectValue(t, map[string]attr.Value{
-		"resource_types":   resourceTypeList,
-		"backup_schedules": scheduleList,
+		"resource_types":     resourceTypeList,
+		"backup_schedules":   scheduleList,
+		"vault_storage_tier": flattenVaultStorageTier(plan.VaultStorageTier, priorString(prior, "vault_storage_tier")),
 	})
 	diags.Append(objectDiags...)
 	return object, diags
+}
+
+// flattenVaultStorageTier falls back to the prior value when Eon reports no tier, which it does for
+// plan types that have none (PITR shares standard_plan), so a refresh does not read as drift.
+func flattenVaultStorageTier(tier *externalEonSdkAPI.VaultStorageTier, prior types.String) types.String {
+	if tier != nil {
+		return types.StringValue(string(*tier))
+	}
+	if prior.IsUnknown() {
+		return types.StringNull()
+	}
+	return prior
 }
 
 func flattenHighFrequencyScheduleConfig(

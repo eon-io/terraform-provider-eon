@@ -95,6 +95,43 @@ resource "eon_backup_policy" "rds_short_retention" {
   }
 }
 
+# Example: S3 buckets backed up to the vault's cold tier
+# vault_storage_tier = "COLD" keeps all snapshot data in the cold tier. Use
+# "FROM_SOURCE_STORAGE_CLASS" instead to place each object by its S3 storage class
+# (S3 Standard in the standard tier, infrequent-access classes in the cold tier).
+# Both apply to S3 only, and retention_days must be at least the account's cold-tier
+# minimum retention. Without resource_types, Eon scopes the policy to AWS_S3.
+resource "eon_backup_policy" "s3_cold_tier" {
+  name    = "S3 Cold Tier"
+  enabled = true
+
+  resource_selector = {
+    resource_selection_mode = "ALL"
+  }
+
+  backup_plan = {
+    backup_policy_type = "STANDARD"
+    standard_plan = {
+      resource_types     = ["AWS_S3"]
+      vault_storage_tier = "COLD"
+      backup_schedules = [
+        {
+          vault_id       = "vault-12345678-1234-1234-1234-123456789012"
+          retention_days = 365
+          schedule_config = {
+            frequency = "DAILY"
+            daily_config = {
+              time_of_day_hour     = 2
+              time_of_day_minutes  = 0
+              start_window_minutes = 240
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 # Example: Weekly backup policy
 resource "eon_backup_policy" "weekly_backup" {
   name    = "Weekly Production Backup"
@@ -946,6 +983,10 @@ Required:
 - `backup_schedules` (Attributes List) List of backup schedules (see [below for nested schema](#nestedatt--backup_plan--high_frequency_plan--backup_schedules))
 - `resource_types` (List of String) List of resource types for high frequency backups
 
+Optional:
+
+- `vault_storage_tier` (String) Storage tier for this policy's snapshot data in the Eon vault. 'STANDARD' keeps all data in the standard tier. 'COLD' keeps all data in the cold tier. 'FROM_SOURCE_STORAGE_CLASS' places each S3 object by its source storage class: objects in S3 Standard go to the standard tier; objects in S3 Standard-IA, S3 One Zone-IA and S3 Glacier Instant Retrieval go to the cold tier, and so do objects in S3 Intelligent-Tiering last modified more than 30 days before the backup. 'COLD' and 'FROM_SOURCE_STORAGE_CLASS' apply to S3 buckets only, and every schedule's retention_days must be at least the account's cold-tier minimum retention. A new policy defaults to 'STANDARD'; when omitted on update, the policy keeps its current tier.
+
 <a id="nestedatt--backup_plan--high_frequency_plan--backup_schedules"></a>
 ### Nested Schema for `backup_plan.high_frequency_plan.backup_schedules`
 
@@ -987,6 +1028,7 @@ Optional:
 
 - `resource_types` (List of String) Resource types this standard plan is scoped to (for example 'AWS_RDS'; validated against the SDK resource type enum). The scope selects the per-resource-type minimum retention that applies to the schedules. When omitted, the existing scope is kept on update and the policy is unrestricted on create; an explicit empty list clears the scope.
 - `schedule_timezone` (String) Time zone applied to every schedule window on this policy (mirrors the console's "Schedules are in" setting): 'UTC' runs windows at a fixed UTC hour; 'RESOURCE' runs them at the same local hour in each resource's own region time zone. Defaults to 'UTC' when omitted.
+- `vault_storage_tier` (String) Storage tier for this policy's snapshot data in the Eon vault. 'STANDARD' keeps all data in the standard tier. 'COLD' keeps all data in the cold tier. 'FROM_SOURCE_STORAGE_CLASS' places each S3 object by its source storage class: objects in S3 Standard go to the standard tier; objects in S3 Standard-IA, S3 One Zone-IA and S3 Glacier Instant Retrieval go to the cold tier, and so do objects in S3 Intelligent-Tiering last modified more than 30 days before the backup. 'COLD' and 'FROM_SOURCE_STORAGE_CLASS' apply to S3 buckets only, and every schedule's retention_days must be at least the account's cold-tier minimum retention. On a policy with no resource_types, 'COLD' and 'FROM_SOURCE_STORAGE_CLASS' scope it to 'AWS_S3'. A new policy defaults to 'STANDARD'; when omitted on update, the policy keeps its current tier.
 
 <a id="nestedatt--backup_plan--standard_plan--backup_schedules"></a>
 ### Nested Schema for `backup_plan.standard_plan.backup_schedules`
