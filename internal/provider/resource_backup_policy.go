@@ -278,7 +278,7 @@ func (r *BackupPolicyResource) Schema(ctx context.Context, req resource.SchemaRe
 				Computed:            true,
 				ElementType:         types.StringType,
 				Validators:          []validator.Map{tagsValidator{}},
-				PlanModifiers:       []planmodifier.Map{tagsFromLabelsPlanModifier{}},
+				PlanModifiers:       []planmodifier.Map{tagsFromLabelsPlanModifier{}, tagKeyFormatPlanModifier{}},
 			},
 			"labels": schema.SetAttribute{
 				MarkdownDescription: labelsAttributeDescription,

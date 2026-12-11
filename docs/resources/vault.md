@@ -110,7 +110,7 @@ output "multi_region_vault_ids" {
 
 - `aws_kms_key_arn` (String) ARN of the AWS KMS customer-managed key (CMK) for encryption. If omitted, Eon uses its own managed encryption key. **Only applicable for AWS vaults.**
 - `labels` (Set of String, Deprecated) **Deprecated**: use `tags`. User-defined metadata labels, used for filtering and search only. When `tags` is set, this attribute holds the sorted tag keys. Conflicts with `tags`.
-- `tags` (Map of String) Key-value tags for the vault, used for filtering and search. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. Up to 50 tags. A key has 1 to 128 characters and must not start with `eon:`; a value has up to 256 characters. Conflicts with `labels`. Removing `tags` from the configuration removes all tags from the vault.
+- `tags` (Map of String) Key-value tags for the vault, used for filtering and search. They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. Up to 50 tags. A key has 1 to 128 characters, starts with a letter or a digit, contains only letters, digits, spaces and the characters `_ . : / + - ＠`, does not end with a space and must not start with `eon:`; a value has up to 256 characters. Keys the vault already has keep working even if they don't follow this format. Conflicts with `labels`. Removing `tags` from the configuration removes all tags from the vault.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 
 ### Read-Only
