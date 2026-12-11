@@ -202,7 +202,7 @@ func (r *VaultResource) Schema(ctx context.Context, req resource.SchemaRequest, 
 				Computed:            true,
 				ElementType:         types.StringType,
 				Validators:          []validator.Map{tagsValidator{}},
-				PlanModifiers:       []planmodifier.Map{tagsFromLabelsPlanModifier{}},
+				PlanModifiers:       []planmodifier.Map{tagsFromLabelsPlanModifier{}, tagKeyFormatPlanModifier{}},
 			},
 			"labels": schema.SetAttribute{
 				MarkdownDescription: labelsAttributeDescription,

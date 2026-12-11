@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -295,5 +296,105 @@ func TestTagsFromLabelsPlanModifier_UnknownLabel(t *testing.T) {
 	tagsFromLabelsPlanModifier{}.PlanModifyMap(ctx, req, &resp)
 	if resp.Diagnostics.HasError() || !resp.PlanValue.IsUnknown() {
 		t.Fatalf("plan = %v, diags = %v; want unknown", resp.PlanValue, resp.Diagnostics)
+	}
+}
+
+func TestValidateTagKeyFormat(t *testing.T) {
+	const (
+		whitespace = "cannot start or end with whitespace"
+		firstRune  = "must start with a letter or a digit"
+		characters = "can contain only letters, digits, spaces and the characters _ . : / + - ＠"
+	)
+	tests := []struct {
+		key     string
+		wantErr string
+	}{
+		{key: "env"},
+		{key: "Product ID"},
+		{key: "team/app"},
+		{key: "user＠x"},
+		{key: "a_b.c:d/e+f-g"},
+		{key: "1st"},
+		{key: "équipe"},
+		{key: "環境"},
+		{key: "Ümlaut 2"},
+		{key: "-", wantErr: firstRune},
+		{key: "_x", wantErr: firstRune},
+		{key: "＠x", wantErr: firstRune},
+		{key: "a=b", wantErr: characters},
+		{key: "user@x", wantErr: characters},
+		{key: "a\tb", wantErr: characters},
+		{key: " a", wantErr: whitespace},
+		{key: "a ", wantErr: whitespace},
+		{key: "\ta", wantErr: whitespace},
+		{key: "a\n", wantErr: whitespace},
+	}
+
+	for _, test := range tests {
+		t.Run(test.key, func(t *testing.T) {
+			got := validateTagKeyFormat(test.key)
+			if test.wantErr == "" && got != "" {
+				t.Fatalf("validateTagKeyFormat(%q) = %q, want no error", test.key, got)
+			}
+			if test.wantErr != "" && !strings.Contains(got, test.wantErr) {
+				t.Fatalf("validateTagKeyFormat(%q) = %q, want it to contain %q", test.key, got, test.wantErr)
+			}
+			if test.wantErr != "" && !strings.Contains(got, strconv.Quote(test.key)) {
+				t.Fatalf("validateTagKeyFormat(%q) = %q, want it to name the key", test.key, got)
+			}
+		})
+	}
+}
+
+func TestTagKeyFormatPlanModifier(t *testing.T) {
+	ctx := context.Background()
+	modify := func(configTags, stateTags types.Map) []string {
+		config := tagsTestVaultConfig(t, configTags, types.SetNull(types.StringType))
+		state := tfsdk.State{Schema: config.Schema, Raw: tftypes.NewValue(config.Schema.Type().TerraformType(ctx), nil)}
+		if !stateTags.IsNull() {
+			state.Raw = tagsTestVaultConfig(t, stateTags, types.SetNull(types.StringType)).Raw
+		}
+		req := planmodifier.MapRequest{
+			Path:        path.Root("tags"),
+			Config:      config,
+			ConfigValue: configTags,
+			Plan:        tfsdk.Plan{Schema: config.Schema, Raw: config.Raw},
+			PlanValue:   configTags,
+			State:       state,
+			StateValue:  stateTags,
+		}
+		resp := planmodifier.MapResponse{PlanValue: req.PlanValue}
+		tagKeyFormatPlanModifier{}.PlanModifyMap(ctx, req, &resp)
+		if !resp.PlanValue.Equal(configTags) {
+			t.Fatalf("plan = %v, want it unchanged", resp.PlanValue)
+		}
+		var details []string
+		for _, d := range resp.Diagnostics.Errors() {
+			details = append(details, d.Detail())
+		}
+		return details
+	}
+	noState := types.MapNull(types.StringType)
+
+	if errs := modify(tagsMap(map[string]string{"env": "prod", "Product ID": "x"}), noState); len(errs) != 0 {
+		t.Fatalf("valid keys on create: %v", errs)
+	}
+	if errs := modify(tagsMap(map[string]string{"a=b": "", "_x": "", "env": ""}), noState); len(errs) != 2 ||
+		!strings.Contains(errs[0], `"_x"`) || !strings.Contains(errs[1], `"a=b"`) {
+		t.Fatalf("invalid keys on create: %v", errs)
+	}
+	// A stored key can predate the format rule; the API accepts it when written back unchanged.
+	stored := tagsMap(map[string]string{"legacy=key": "v"})
+	if errs := modify(tagsMap(map[string]string{"legacy=key": "new value", "env": ""}), stored); len(errs) != 0 {
+		t.Fatalf("stored key kept: %v", errs)
+	}
+	if errs := modify(tagsMap(map[string]string{"legacy=key": "", "new=key": ""}), stored); len(errs) != 1 || !strings.Contains(errs[0], `"new=key"`) {
+		t.Fatalf("new invalid key next to a stored one: %v", errs)
+	}
+	if errs := modify(noState, stored); len(errs) != 0 {
+		t.Fatalf("null tags: %v", errs)
+	}
+	if errs := modify(types.MapUnknown(types.StringType), noState); len(errs) != 0 {
+		t.Fatalf("unknown tags: %v", errs)
 	}
 }
