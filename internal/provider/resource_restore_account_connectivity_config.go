@@ -33,10 +33,11 @@ type RestoreAccountConnectivityConfigResource struct {
 // connectivity configuration. The configuration is a singleton per restore account, so the
 // resource id mirrors restore_account_id.
 type RestoreAccountConnectivityConfigResourceModel struct {
-	Id               types.String                `tfsdk:"id"`
-	RestoreAccountId types.String                `tfsdk:"restore_account_id"`
-	Aws              *awsConnectivityConfigModel `tfsdk:"aws"`
-	Gcp              *gcpConnectivityConfigModel `tfsdk:"gcp"`
+	Id               types.String                  `tfsdk:"id"`
+	RestoreAccountId types.String                  `tfsdk:"restore_account_id"`
+	Aws              *awsConnectivityConfigModel   `tfsdk:"aws"`
+	Gcp              *gcpConnectivityConfigModel   `tfsdk:"gcp"`
+	Azure            *azureConnectivityConfigModel `tfsdk:"azure"`
 }
 
 type awsConnectivityConfigModel struct {
@@ -61,6 +62,17 @@ type resourceTypeToSecurityGroupModel struct {
 	RestoredRdsInstance types.List `tfsdk:"restored_rds_instance"`
 }
 
+type azureConnectivityConfigModel struct {
+	VnetConfigs []azureVnetConnectivityConfigModel `tfsdk:"vnet_configs"`
+}
+
+type azureVnetConnectivityConfigModel struct {
+	Region        types.String `tfsdk:"region"`
+	VnetName      types.String `tfsdk:"vnet_name"`
+	ResourceGroup types.String `tfsdk:"resource_group"`
+	SubnetNames   types.List   `tfsdk:"subnet_names"`
+}
+
 type gcpConnectivityConfigModel struct {
 	NetworkConfigs []gcpNetworkConnectivityConfigModel `tfsdk:"network_configs"`
 }
@@ -83,7 +95,7 @@ func (r *RestoreAccountConnectivityConfigResource) Metadata(ctx context.Context,
 
 func (r *RestoreAccountConnectivityConfigResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages the connectivity configuration of a restore account. The connectivity configuration controls the networks (VPCs/subnets/security groups) Eon uses when restoring resources into the account. The configuration is a singleton per restore account; deleting this resource reverts the account to its default connectivity settings.",
+		MarkdownDescription: "Manages the connectivity configuration of a restore account. The connectivity configuration controls the networks (VPCs/VNets/subnets/security groups) Eon uses when restoring resources into the account. The configuration is a singleton per restore account; deleting this resource reverts the account to its default connectivity settings.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Eon-assigned ID of the restore account. Mirrors `restore_account_id`.",
@@ -190,6 +202,35 @@ func (r *RestoreAccountConnectivityConfigResource) Schema(ctx context.Context, r
 											},
 										},
 									},
+								},
+							},
+						},
+					},
+				},
+			},
+			"azure": schema.SingleNestedBlock{
+				MarkdownDescription: "Azure connectivity configuration. Set when the restore account is an Azure account.",
+				Blocks: map[string]schema.Block{
+					"vnet_configs": schema.ListNestedBlock{
+						MarkdownDescription: "VNets to configure, at most one per region.",
+						NestedObject: schema.NestedBlockObject{
+							Attributes: map[string]schema.Attribute{
+								"region": schema.StringAttribute{
+									MarkdownDescription: "Azure region of the VNet, for example `eastus`.",
+									Required:            true,
+								},
+								"vnet_name": schema.StringAttribute{
+									MarkdownDescription: "VNet resource name (not the full ARM resource ID).",
+									Required:            true,
+								},
+								"resource_group": schema.StringAttribute{
+									MarkdownDescription: "Resource group that contains the VNet.",
+									Required:            true,
+								},
+								"subnet_names": schema.ListAttribute{
+									MarkdownDescription: "Names of the subnets in the VNet that Eon may use for restore servers. At least one is required. Subnets must not be delegated to an Azure service, because restore servers are VMs and Azure doesn't allow a VM's network interface in a delegated subnet.",
+									ElementType:         types.StringType,
+									Required:            true,
 								},
 							},
 						},
@@ -378,6 +419,21 @@ func modelToUpdateRequest(ctx context.Context, data *RestoreAccountConnectivityC
 		req.SetGcp(externalEonSdkAPI.GcpRestoreAccountConnectivityConfig{NetworkConfigs: networkConfigs})
 	}
 
+	if data.Azure != nil {
+		vnetConfigs := make([]externalEonSdkAPI.AzureVnetConnectivityConfig, 0, len(data.Azure.VnetConfigs))
+		for _, v := range data.Azure.VnetConfigs {
+			subnetNames, d := listOfStringFromModel(ctx, v.SubnetNames)
+			diags.Append(d...)
+			vnetConfigs = append(vnetConfigs, externalEonSdkAPI.AzureVnetConnectivityConfig{
+				Region:        v.Region.ValueString(),
+				VnetName:      v.VnetName.ValueString(),
+				ResourceGroup: v.ResourceGroup.ValueString(),
+				SubnetNames:   subnetNames,
+			})
+		}
+		req.SetAzure(externalEonSdkAPI.AzureRestoreAccountConnectivityConfig{VnetConfigurations: vnetConfigs})
+	}
+
 	return req, diags
 }
 
@@ -390,13 +446,14 @@ func stringListToModel(ctx context.Context, values []string) (types.List, diag.D
 	return types.ListValueFrom(ctx, types.StringType, values)
 }
 
-// connectivityConfigToModel populates the aws/gcp blocks of the model from the SDK config.
+// connectivityConfigToModel populates the aws/gcp/azure blocks of the model from the SDK config.
 func connectivityConfigToModel(ctx context.Context, config *externalEonSdkAPI.RestoreAccountConnectivityConfig, data *RestoreAccountConnectivityConfigResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 
 	providerCfg := config.GetConfig()
 	data.Aws = nil
 	data.Gcp = nil
+	data.Azure = nil
 
 	if providerCfg.HasAws() {
 		awsCfg := providerCfg.GetAws()
@@ -446,6 +503,22 @@ func connectivityConfigToModel(ctx context.Context, config *externalEonSdkAPI.Re
 			gcpModel.NetworkConfigs = append(gcpModel.NetworkConfigs, networkModel)
 		}
 		data.Gcp = gcpModel
+	}
+
+	if providerCfg.HasAzure() {
+		azureCfg := providerCfg.GetAzure()
+		azureModel := &azureConnectivityConfigModel{}
+		for _, v := range azureCfg.GetVnetConfigurations() {
+			subnetNames, d := types.ListValueFrom(ctx, types.StringType, v.SubnetNames)
+			diags.Append(d...)
+			azureModel.VnetConfigs = append(azureModel.VnetConfigs, azureVnetConnectivityConfigModel{
+				Region:        types.StringValue(v.Region),
+				VnetName:      types.StringValue(v.VnetName),
+				ResourceGroup: types.StringValue(v.ResourceGroup),
+				SubnetNames:   subnetNames,
+			})
+		}
+		data.Azure = azureModel
 	}
 
 	return diags

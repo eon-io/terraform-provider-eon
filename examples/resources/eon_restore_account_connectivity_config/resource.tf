@@ -40,3 +40,25 @@ resource "eon_restore_account_connectivity_config" "gcp" {
     }
   }
 }
+
+# Example: Configure connectivity for an Azure restore account, with one VNet per region.
+# Listed subnets must not be delegated to an Azure service.
+resource "eon_restore_account_connectivity_config" "azure" {
+  restore_account_id = eon_restore_account.azure_disaster_recovery.id
+
+  azure {
+    vnet_configs {
+      region         = "eastus"
+      vnet_name      = "restore-vnet-eastus"
+      resource_group = "restore-network-rg"
+      subnet_names   = ["restore-subnet-a", "restore-subnet-b"]
+    }
+
+    vnet_configs {
+      region         = "westeurope"
+      vnet_name      = "restore-vnet-westeurope"
+      resource_group = "restore-network-rg"
+      subnet_names   = ["restore-subnet-a"]
+    }
+  }
+}
