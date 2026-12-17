@@ -198,8 +198,15 @@ func TestConnectivityConfigToModel_AzureRoundTrip(t *testing.T) {
 	req, diags := modelToUpdateRequest(ctx, want)
 	require.False(t, diags.HasError())
 
+	// The API echoes the request's VNets back through the response schema.
+	var vnets []externalEonSdkAPI.AzureVnetConnectivityConfig
+	for _, v := range req.GetAzure().VnetConfigurations {
+		vnets = append(vnets, externalEonSdkAPI.AzureVnetConnectivityConfig{
+			Region: v.Region, VnetName: v.VnetName, ResourceGroup: v.ResourceGroup, SubnetNames: v.SubnetNames,
+		})
+	}
 	provider := externalEonSdkAPI.ProviderRestoreAccountConnectivityConfig{}
-	provider.SetAzure(req.GetAzure())
+	provider.SetAzure(externalEonSdkAPI.AzureRestoreAccountConnectivityConfig{VnetConfigurations: vnets})
 	config := externalEonSdkAPI.RestoreAccountConnectivityConfig{RestoreAccountId: "acct-4", Config: provider}
 
 	got := &RestoreAccountConnectivityConfigResourceModel{RestoreAccountId: types.StringValue("acct-4")}

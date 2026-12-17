@@ -420,18 +420,18 @@ func modelToUpdateRequest(ctx context.Context, data *RestoreAccountConnectivityC
 	}
 
 	if data.Azure != nil {
-		vnetConfigs := make([]externalEonSdkAPI.AzureVnetConnectivityConfig, 0, len(data.Azure.VnetConfigs))
+		vnetConfigs := make([]externalEonSdkAPI.AzureVnetConnectivityConfigInput, 0, len(data.Azure.VnetConfigs))
 		for _, v := range data.Azure.VnetConfigs {
 			subnetNames, d := listOfStringFromModel(ctx, v.SubnetNames)
 			diags.Append(d...)
-			vnetConfigs = append(vnetConfigs, externalEonSdkAPI.AzureVnetConnectivityConfig{
+			vnetConfigs = append(vnetConfigs, externalEonSdkAPI.AzureVnetConnectivityConfigInput{
 				Region:        v.Region.ValueString(),
 				VnetName:      v.VnetName.ValueString(),
 				ResourceGroup: v.ResourceGroup.ValueString(),
 				SubnetNames:   subnetNames,
 			})
 		}
-		req.SetAzure(externalEonSdkAPI.AzureRestoreAccountConnectivityConfig{VnetConfigurations: vnetConfigs})
+		req.SetAzure(externalEonSdkAPI.AzureRestoreAccountConnectivityConfigInput{VnetConfigurations: vnetConfigs})
 	}
 
 	return req, diags
