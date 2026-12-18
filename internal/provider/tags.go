@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -27,9 +29,11 @@ const (
 	maxTagValueLength    = 256
 	reservedTagKeyPrefix = "eon:"
 
-	tagsAttributeDescription = "Key-value tags for the %s, used for filtering and search. " +
+	tagsAttributeDescription = "Key-value tags for the %[1]s, used for filtering and search. " +
 		"They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. " +
-		"Up to 50 tags. A key has 1 to 128 characters and must not start with `eon:`; a value has up to 256 characters. " +
+		"Up to 50 tags. A key has 1 to 128 characters, starts with a letter or a digit, contains only letters, digits, spaces " +
+		"and the characters `_ . : / + - ＠`, does not end with a space and must not start with `eon:`; a value has up to 256 characters. " +
+		"Keys the %[1]s already has keep working even if they don't follow this format. " +
 		"Conflicts with `labels`."
 	labelsAttributeDescription = "**Deprecated**: use `tags`. User-defined metadata labels, used for filtering and search only. " +
 		"When `tags` is set, this attribute holds the sorted tag keys. Conflicts with `tags`."
@@ -183,6 +187,31 @@ func validateTag(key, value string) string {
 	return ""
 }
 
+// tagKeyPattern is the API's format for new tag keys: Unicode letters and digits, spaces and
+// _ . : / + - ＠ (the fullwidth at sign), starting with a letter or a digit.
+var tagKeyPattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _.:/+\-＠]*$`)
+
+// validateTagKeyFormat returns why the API rejects a new tag key's format, or "" when it accepts it.
+// Keys stored before the format rule are accepted when written back unchanged, so callers check only
+// keys the resource does not have yet.
+func validateTagKeyFormat(key string) string {
+	first, _ := utf8.DecodeRuneInString(key)
+	last, _ := utf8.DecodeLastRuneInString(key)
+
+	switch {
+	case key == "":
+		return ""
+	case unicode.IsSpace(first) || unicode.IsSpace(last):
+		return fmt.Sprintf("tag key %q cannot start or end with whitespace", key)
+	case !unicode.IsLetter(first) && !unicode.IsNumber(first):
+		return fmt.Sprintf("tag key %q must start with a letter or a digit", key)
+	case !tagKeyPattern.MatchString(key):
+		return fmt.Sprintf("tag key %q can contain only letters, digits, spaces and the characters _ . : / + - ＠", key)
+	}
+
+	return ""
+}
+
 // tagsValidator checks the tags against the API's limits, and rejects tags set together with labels.
 type tagsValidator struct{}
 
@@ -229,6 +258,41 @@ func (tagsValidator) ValidateMap(ctx context.Context, req validator.MapRequest, 
 			continue
 		}
 		if reason := validateTag(key, value.ValueString()); reason != "" {
+			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Invalid Tag", reason)
+		}
+	}
+}
+
+// tagKeyFormatPlanModifier rejects new tag keys that do not match the API's key format. It runs at
+// plan time rather than in tagsValidator because it needs the prior state: keys the resource already
+// has can predate the format rule, and the API accepts them when they are written back unchanged.
+type tagKeyFormatPlanModifier struct{}
+
+var _ planmodifier.Map = tagKeyFormatPlanModifier{}
+
+func (tagKeyFormatPlanModifier) Description(_ context.Context) string {
+	return "Rejects new tag keys that do not match the API's key format; keys already in state are kept."
+}
+
+func (m tagKeyFormatPlanModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (tagKeyFormatPlanModifier) PlanModifyMap(_ context.Context, req planmodifier.MapRequest, resp *planmodifier.MapResponse) {
+	if req.Plan.Raw.IsNull() || req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+
+	var stored map[string]attr.Value
+	if !req.StateValue.IsNull() && !req.StateValue.IsUnknown() {
+		stored = req.StateValue.Elements()
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(req.ConfigValue.Elements())) {
+		if _, ok := stored[key]; ok {
+			continue
+		}
+		if reason := validateTagKeyFormat(key); reason != "" {
 			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Invalid Tag", reason)
 		}
 	}
