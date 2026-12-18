@@ -152,3 +152,77 @@ func TestConnectivityConfigToModel_RoundTrip(t *testing.T) {
 	vpc.SecurityGroups.RestoreServer.ElementsAs(ctx, &restoreServer, false)
 	assert.Equal(t, []string{"sg-a"}, restoreServer)
 }
+
+func azureTestModel(t *testing.T, ctx context.Context) *RestoreAccountConnectivityConfigResourceModel {
+	t.Helper()
+	eastSubnets, diags := types.ListValueFrom(ctx, types.StringType, []string{"subnet-a", "subnet-b"})
+	require.False(t, diags.HasError())
+	westSubnets, diags := types.ListValueFrom(ctx, types.StringType, []string{"subnet-c"})
+	require.False(t, diags.HasError())
+	return &RestoreAccountConnectivityConfigResourceModel{
+		RestoreAccountId: types.StringValue("acct-4"),
+		Azure: &azureConnectivityConfigModel{
+			VnetConfigs: []azureVnetConnectivityConfigModel{
+				{Region: types.StringValue("eastus"), VnetName: types.StringValue("vnet-east"), ResourceGroup: types.StringValue("rg-1"), SubnetNames: eastSubnets},
+				{Region: types.StringValue("westeurope"), VnetName: types.StringValue("vnet-west"), ResourceGroup: types.StringValue("rg-2"), SubnetNames: westSubnets},
+			},
+		},
+	}
+}
+
+func TestModelToUpdateRequest_Azure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	req, diags := modelToUpdateRequest(ctx, azureTestModel(t, ctx))
+	require.False(t, diags.HasError())
+	require.True(t, req.HasAzure())
+	assert.False(t, req.HasAws())
+	assert.False(t, req.HasGcp())
+
+	azure := req.GetAzure()
+	require.Len(t, azure.VnetConfigurations, 2)
+	assert.Equal(t, "eastus", azure.VnetConfigurations[0].Region)
+	assert.Equal(t, "vnet-east", azure.VnetConfigurations[0].VnetName)
+	assert.Equal(t, "rg-1", azure.VnetConfigurations[0].ResourceGroup)
+	assert.Equal(t, []string{"subnet-a", "subnet-b"}, azure.VnetConfigurations[0].SubnetNames)
+	assert.Equal(t, "westeurope", azure.VnetConfigurations[1].Region)
+	assert.Equal(t, []string{"subnet-c"}, azure.VnetConfigurations[1].SubnetNames)
+}
+
+func TestConnectivityConfigToModel_AzureRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	want := azureTestModel(t, ctx)
+	req, diags := modelToUpdateRequest(ctx, want)
+	require.False(t, diags.HasError())
+
+	// The API echoes the request's VNets back through the response schema.
+	var vnets []externalEonSdkAPI.AzureVnetConnectivityConfig
+	for _, v := range req.GetAzure().VnetConfigurations {
+		vnets = append(vnets, externalEonSdkAPI.AzureVnetConnectivityConfig{
+			Region: v.Region, VnetName: v.VnetName, ResourceGroup: v.ResourceGroup, SubnetNames: v.SubnetNames,
+		})
+	}
+	provider := externalEonSdkAPI.ProviderRestoreAccountConnectivityConfig{}
+	provider.SetAzure(externalEonSdkAPI.AzureRestoreAccountConnectivityConfig{VnetConfigurations: vnets})
+	config := externalEonSdkAPI.RestoreAccountConnectivityConfig{RestoreAccountId: "acct-4", Config: provider}
+
+	got := &RestoreAccountConnectivityConfigResourceModel{RestoreAccountId: types.StringValue("acct-4")}
+	diags = connectivityConfigToModel(ctx, &config, got)
+	require.False(t, diags.HasError())
+
+	assert.Nil(t, got.Aws)
+	assert.Nil(t, got.Gcp)
+	assert.Equal(t, want.Azure, got.Azure)
+}
+
+func TestConnectivityConfigToModel_AzureAbsentIsNil(t *testing.T) {
+	t.Parallel()
+
+	config := externalEonSdkAPI.RestoreAccountConnectivityConfig{RestoreAccountId: "acct-5"}
+	got := &RestoreAccountConnectivityConfigResourceModel{Azure: &azureConnectivityConfigModel{}}
+	require.False(t, connectivityConfigToModel(context.Background(), &config, got).HasError())
+	assert.Nil(t, got.Azure)
+}
