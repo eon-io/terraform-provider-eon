@@ -35,9 +35,9 @@ const (
 		"and the characters `_ . : / + - @`, does not end with a space and must not start with `eon:`; a value has up to 256 characters. " +
 		"Keys the %[1]s already has keep working even if they don't follow this format. " +
 		"Conflicts with `labels`."
-	labelsAttributeDescription = "**Deprecated**: use `tags`. User-defined metadata labels, used for filtering and search only. " +
+	labelsAttributeDescription = "**Deprecated**: use `tags`. Support for `labels` ends on March 31, 2027. User-defined metadata labels, used for filtering and search only. " +
 		"When `tags` is set, this attribute holds the sorted tag keys. Conflicts with `tags`."
-	labelsDeprecationMessage = "Use tags instead. labels will be removed in a future version; " +
+	labelsDeprecationMessage = "Use tags instead. Support for labels ends on March 31, 2027, and labels will be removed in a later version; " +
 		"labels = [\"a\", \"b\"] is equivalent to tags = { a = \"\", b = \"\" }."
 )
 
