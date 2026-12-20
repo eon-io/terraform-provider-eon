@@ -303,7 +303,7 @@ func TestValidateTagKeyFormat(t *testing.T) {
 	const (
 		whitespace = "cannot start or end with whitespace"
 		firstRune  = "must start with a letter or a digit"
-		characters = "can contain only letters, digits, spaces and the characters _ . : / + - ＠"
+		characters = "can contain only letters, digits, spaces and the characters _ . : / + - @"
 	)
 	tests := []struct {
 		key     string
@@ -312,7 +312,7 @@ func TestValidateTagKeyFormat(t *testing.T) {
 		{key: "env"},
 		{key: "Product ID"},
 		{key: "team/app"},
-		{key: "user＠x"},
+		{key: "user@x"},
 		{key: "a_b.c:d/e+f-g"},
 		{key: "1st"},
 		{key: "équipe"},
@@ -320,9 +320,10 @@ func TestValidateTagKeyFormat(t *testing.T) {
 		{key: "Ümlaut 2"},
 		{key: "-", wantErr: firstRune},
 		{key: "_x", wantErr: firstRune},
+		{key: "@x", wantErr: firstRune},
 		{key: "＠x", wantErr: firstRune},
 		{key: "a=b", wantErr: characters},
-		{key: "user@x", wantErr: characters},
+		{key: "user＠x", wantErr: characters},
 		{key: "a\tb", wantErr: characters},
 		{key: " a", wantErr: whitespace},
 		{key: "a ", wantErr: whitespace},

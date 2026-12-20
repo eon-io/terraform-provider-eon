@@ -32,7 +32,7 @@ const (
 	tagsAttributeDescription = "Key-value tags for the %[1]s, used for filtering and search. " +
 		"They don't affect backup behavior, access control, or the tags Eon sets on your cloud resources. " +
 		"Up to 50 tags. A key has 1 to 128 characters, starts with a letter or a digit, contains only letters, digits, spaces " +
-		"and the characters `_ . : / + - ＠`, does not end with a space and must not start with `eon:`; a value has up to 256 characters. " +
+		"and the characters `_ . : / + - @`, does not end with a space and must not start with `eon:`; a value has up to 256 characters. " +
 		"Keys the %[1]s already has keep working even if they don't follow this format. " +
 		"Conflicts with `labels`."
 	labelsAttributeDescription = "**Deprecated**: use `tags`. User-defined metadata labels, used for filtering and search only. " +
@@ -188,8 +188,8 @@ func validateTag(key, value string) string {
 }
 
 // tagKeyPattern is the API's format for new tag keys: Unicode letters and digits, spaces and
-// _ . : / + - ＠ (the fullwidth at sign), starting with a letter or a digit.
-var tagKeyPattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _.:/+\-＠]*$`)
+// _ . : / + - @, starting with a letter or a digit.
+var tagKeyPattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _.:/+\-@]*$`)
 
 // validateTagKeyFormat returns why the API rejects a new tag key's format, or "" when it accepts it.
 // Keys stored before the format rule are accepted when written back unchanged, so callers check only
@@ -206,7 +206,7 @@ func validateTagKeyFormat(key string) string {
 	case !unicode.IsLetter(first) && !unicode.IsNumber(first):
 		return fmt.Sprintf("tag key %q must start with a letter or a digit", key)
 	case !tagKeyPattern.MatchString(key):
-		return fmt.Sprintf("tag key %q can contain only letters, digits, spaces and the characters _ . : / + - ＠", key)
+		return fmt.Sprintf("tag key %q can contain only letters, digits, spaces and the characters _ . : / + - @", key)
 	}
 
 	return ""
